@@ -443,7 +443,10 @@ fn map_ai_error(_e: VikeyCallError) -> ApiError {
 }
 
 fn error_aman(e: ApiError) -> ApiError {
-    if e.status.is_server_error() {
+    if e.status.is_server_error()
+        && e.status != axum::http::StatusCode::BAD_GATEWAY
+        && e.status != axum::http::StatusCode::SERVICE_UNAVAILABLE
+    {
         ApiError::internal("Operasi gagal diproses.")
     } else {
         e

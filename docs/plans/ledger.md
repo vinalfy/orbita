@@ -179,3 +179,10 @@ Branch: `feat/orbit-agent-hosting` (dibuat dari `master`; WIP `b8235a3`).
 - Ruling: validasi peran (`peran_diizinkan`) dilakukan di planner (salah peran → 403 tanpa run dieksekusi) dan diulang saat approval/edit; cakupan data (mis. pengampu mapel/jadwal) dicek service saat eksekusi (salah cakupan → 403, transaksi rollback, langkah/run `Gagal`). Biaya bila salah: test peran salah menerima 403 pada `POST /api/orbit/agent` atau `setujui`.
 - Ruling: `AgentResponse` memuat `run_id`, `status`, `ringkasan`, `langkah[]`, dan `persetujuan[]` (dokumentasi kontrak di `docs/backend-api.md`); argumen langkah disimpan dalam bentuk `student_id` asli, alias hanya untuk lalu lintas model.
 - Test lama: 22 lulus setelah perubahan (`cargo test --manifest-path server/Cargo.toml`: 4 unit, 11 access, 7 ai_agent); `cargo check` server dan root hijau.
+
+### Tahap E - Test & CI - DONE
+- `server/tests/orbit_agent_ai.rs`: mock Vikey lokal (Axum) dengan antrean respons berurutan, body request direkam (Authorization + JSON); 10 test mencakup approval gate DB, tolak, idempotensi 409, otorisasi peran/cakupan (siti/budi login_settled/sari), alias siswa tanpa nama asli di prompt, isolasi konseling, error 500/401 -> 502 generik dan tanpa env -> 503, sentinel key `test-key-SENTINEL-123` di body/header, fallback JSON saat tools ditolak 400, rate limit 429 + Retry-After, perintah >1000 -> 400, rencana >8 langkah -> 400.
+- `server/tests/ai_agent.rs`: `ai_mock_anonim...` ditambah cek read-only (`/api/orbit/tanya` tidak mengubah tabel saran/rencana/rujukan/konseling/absensi/nilai).
+- Ruling: perbaikan `error_aman` di `agent_ai.rs` agar 502/503 dari planner tidak disanitasi menjadi 500; error 5xx lain tetap diganti pesan generik.
+- `.github/workflows/ci.yml`: job `server` (ubuntu-latest, cargo check + cargo test server) dan job `client` (ubuntu-latest, pasang dependensi desktop Dioxus lalu cargo check root); tanpa secret/env Vikey.
+- Verifikasi: `cargo test --manifest-path server/Cargo.toml` 32 lulus (4 unit, 11 access, 7 ai_agent, 10 orbit_agent_ai).

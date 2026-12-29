@@ -138,8 +138,30 @@ async fn ai_mock_anonim_nama_tanpa_konseling_dan_restore_nama() {
         "Siswa membutuhkan pendampingan belajar yang teratur.",
     )
     .await;
-    let app = app_with(ai_state(base));
+    let state = ai_state(base);
+    let app = app_with(state.clone());
     let siti = login(&app, "siti", "111111").await;
+    let hitung_tabel = |tables: &[&str]| -> Vec<i64> {
+        let conn = state.db.lock().unwrap();
+        tables
+            .iter()
+            .map(|t| {
+                conn.query_row(&format!("SELECT COUNT(*) FROM {t}"), [], |r| r.get(0))
+                    .unwrap()
+            })
+            .collect()
+    };
+    let tabel_ubah = [
+        "saran_orbit",
+        "saran_riwayat",
+        "rencana_pendampingan",
+        "rujukan",
+        "konseling",
+        "absensi_sesi",
+        "nilai",
+        "nilai_riwayat",
+    ];
+    let sebelum_tanya = hitung_tabel(&tabel_ubah);
 
     let (status, body) = send(
         &app,
@@ -153,6 +175,11 @@ async fn ai_mock_anonim_nama_tanpa_konseling_dan_restore_nama() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        hitung_tabel(&tabel_ubah),
+        sebelum_tanya,
+        "Tanya Orbit harus read-only tanpa mengubah tabel aplikasi"
+    );
     let res = json(&body);
     assert_eq!(res["label"], "Draf AI, periksa dulu");
     let jawaban = res["jawaban"].as_str().unwrap();

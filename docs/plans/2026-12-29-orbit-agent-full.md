@@ -71,12 +71,12 @@ rahasia di dashboard hosting.
 ## Tahap E - Test & CI
 **Files:** `server/tests/orbit_agent_ai.rs` (baru), `server/tests/common/mod.rs`,
 `server/tests/ai_agent.rs`, `.github/workflows/ci.yml` (baru).
-- [ ] Mock Vikey merekam body dan mengembalikan beberapa respons berurutan.
-- [ ] 11 skenario test agentic (approval, tolak, 409, otorisasi peran, anonimisasi,
+- [x] Mock Vikey merekam body dan mengembalikan beberapa respons berurutan.
+- [x] 11 skenario test agentic (approval, tolak, 409, otorisasi peran, anonimisasi,
       konseling, error Vikey, sentinel key, fallback JSON, rate limit/batas,
       tanya read-only).
-- [ ] CI server + client tanpa secret Vikey.
-- [ ] Commit tahap E (`test(server): ...`, `ci: ...`).
+- [x] CI server + client tanpa secret Vikey.
+- [x] Commit tahap E (`test(server): ...`, `ci: ...`).
 
 ## Tahap D - Frontend + desain
 **Files:** `src/model.rs`, `src/api.rs`, `src/state.rs`,
