@@ -1,0 +1,6 @@
+[application]
+name = "STARLORD"
+android_main_activity = "android/MainActivity.kt"
+
+[bundle]
+identifier = "dev.starlord.app"

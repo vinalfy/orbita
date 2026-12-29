@@ -4042,6 +4042,8 @@ name = "starlord"
 version = "0.1.0"
 dependencies = [
  "dioxus",
+ "jni 0.21.1",
+ "tokio",
 ]
 
 [[package]]
