@@ -114,6 +114,8 @@ pub struct Bootstrap {
     pub absensi: Vec<Absensi>,
     pub kontak: Vec<KontakOrangTua>,
     pub punya_konseling: Vec<String>,
+    /// Kelas yang diampu wali kelas (hanya diisi untuk peran WaliKelas).
+    pub kelas_wali: Option<String>,
 }
 
 #[derive(Deserialize)]

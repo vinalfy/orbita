@@ -173,6 +173,19 @@ async fn endpoint_kasus_hanya_untuk_bk() {
 
     let (status, _) = send(&app, Method::GET, "/api/kasus/tidak-ada", Some(&bk), None).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // Tutup kasus hanya BK.
+    for token in [&guru, &wali] {
+        let (status, body) = send(&app, Method::POST, "/api/kasus/ks1/selesai", Some(token), None).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_no_counseling(&body);
+    }
+    let (status, body) = send(&app, Method::POST, "/api/kasus/ks1/selesai", Some(&bk), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let closed: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(closed["status"], "Selesai");
+    let (status, _) = send(&app, Method::POST, "/api/kasus/tidak-ada/selesai", Some(&bk), None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]

@@ -89,6 +89,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/tindak-lanjut/{id}/selesai", post(selesai_tindak_lanjut))
         .route("/api/kasus", get(list_kasus))
         .route("/api/kasus/{id}", get(detail_kasus))
+        .route("/api/kasus/{id}/selesai", post(selesai_kasus))
         .route("/api/ai/ringkasan", post(ai_ringkasan))
         .route("/api/ai/pesan-orang-tua", post(ai_pesan_orang_tua))
         .with_state(state)
@@ -181,6 +182,7 @@ fn load_bootstrap(conn: &Connection, role: Role, nama: &str) -> rusqlite::Result
         absensi,
         kontak,
         punya_konseling,
+        kelas_wali: if matches!(role, Role::WaliKelas) { Some("7A".to_string()) } else { None },
     })
 }
 
@@ -416,6 +418,32 @@ async fn detail_kasus(
         return Err(ApiError::forbidden("Hanya BK yang boleh membuka detail kasus."));
     }
     let conn = state.db.lock().unwrap();
+    let data = load_kasus(&conn).map_err(|e| ApiError {
+        status: StatusCode::INTERNAL_SERVER_ERROR,
+        message: format!("Gagal membaca kasus: {e}"),
+    })?;
+    data.into_iter()
+        .find(|k| k.id == id)
+        .map(Json)
+        .ok_or_else(|| ApiError::not_found("Kasus tidak ditemukan."))
+}
+
+async fn selesai_kasus(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Kasus>> {
+    let session = require(&state, &headers)?;
+    if !session.role.can_read_konseling() {
+        return Err(ApiError::forbidden("Hanya BK yang boleh menutup kasus."));
+    }
+    let conn = state.db.lock().unwrap();
+    let changed = conn
+        .execute("UPDATE kasus SET status = 'Selesai' WHERE id = ?1", params![id])
+        .map_err(|e| ApiError { status: StatusCode::INTERNAL_SERVER_ERROR, message: format!("Gagal menyimpan: {e}") })?;
+    if changed == 0 {
+        return Err(ApiError::not_found("Kasus tidak ditemukan."));
+    }
     let data = load_kasus(&conn).map_err(|e| ApiError {
         status: StatusCode::INTERNAL_SERVER_ERROR,
         message: format!("Gagal membaca kasus: {e}"),
