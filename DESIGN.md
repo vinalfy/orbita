@@ -1,4 +1,4 @@
-# STARLORD — Design Spec (Frontend semua peran + Backend + AI)
+﻿# STARLORD — Design Spec (Frontend semua peran + Backend + AI)
 
 ## Intent & Why
 
@@ -80,12 +80,14 @@ otomatis, membuat janji konseling baru, dan eksposur server ke internet.
   Vikey API format [OI] (`POST https://api.vikey.ai/v1/chat/completions`, header
   `Authorization: Bearer`, body `model`, `messages` system + user). Base URL bisa
   diubah lewat env `VIKEY_BASE_URL` (default `https://api.vikey.ai/v1`).
-- **Model:** tidak ditebak. `DEFAULT_MODEL` sengaja kosong; ID model diambil dari
-  daftar resmi `GET https://api.vikey.ai/v1/models` (perintahnya ada di
-  `server/README.md`), lalu diisi lewat env `VIKEY_MODEL`. Bila kosong, server
-  mengembalikan pesan error yang jelas (bukan 500).
-- **Kunci** hanya dari env `VIKEY_API_KEY` di server; tidak pernah ditulis, dicetak,
-  atau di-commit; tidak pernah ada di APK, git, log, atau database.
+- **Model:** default `anthropic/claude-sonnet-5.5` ("the model 5.5" di config opencode; sudah diuji
+  diterima Vikey lewat `POST /v1/chat/completions`). ID `anthropic/claude-sonnet-5.5` ditolak 404,
+  jadi jangan dipakai. Daftar resmi tetap dari `GET https://api.vikey.ai/v1/models`
+  (perintahnya ada di `server/README.md`); jalur lain bisa diganti lewat env
+  `VIKEY_MODEL`. Bila kosong, server mengembalikan pesan error yang jelas (bukan 500).
+- **Kunci** yang sama dengan opencode: env `VIKEY_API_KEY` bila ada, jika tidak
+  `~/.config/opencode/opencode.json` (`provider.vikey.options.apiKey`). Tidak pernah
+  ditulis, dicetak, di-commit, atau ada di APK, git, log, atau database.
 - **Catatan konseling tidak pernah dikirim ke AI**: konteks hanya siswa, absensi,
   kejadian, tindak lanjut (fungsi `ai::context_for` tidak menyentuh tabel
   `konseling`/`kasus`; diuji).
@@ -95,8 +97,9 @@ otomatis, membuat janji konseling baru, dan eksposur server ke internet.
 - **Keluaran** selalu berlabel **"Draf AI, periksa dulu"**, tampil di textarea yang
   bisa diedit, **tidak pernah dikirim otomatis**.
 - Tanpa kunci: server membalas 503 dengan pesan "AI belum dikonfigurasi: set
-  VIKEY_API_KEY di server lalu jalankan ulang server." Fitur AI dilaporkan
-  sebagai **BELUM DIUJI** dengan panggilan sungguhan sampai kunci dan model tersedia.
+  VIKEY_API_KEY di server lalu jalankan ulang server." Jalur AI diuji dengan mock
+  Vikey di test; panggilan sungguhan di lingkungan ini memakai key dari config
+  opencode dan model `anthropic/claude-sonnet-5.5`.
 
 ## Navigation (mobile)
 

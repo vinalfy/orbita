@@ -429,6 +429,21 @@ async fn ai_vikey_mengirim_tanpa_nama_dan_konseling_lalu_mengembalikan_nama() {
     assert_no_counseling(&body);
 }
 
+#[test]
+fn kunci_opencode_dibaca_dari_config_vikey() {
+    let cfg = r#"{"provider":{"vikey":{"options":{"apiKey":"vk-uji","baseURL":"https://api.vikey.ai/v1"}}}}"#;
+    assert_eq!(ai::opencode_api_key(cfg).as_deref(), Some("vk-uji"));
+    assert_eq!(ai::opencode_api_key(r#"{"provider":{"vikey":{"options":{"apiKey":"   "}}}}"#), None);
+    assert_eq!(ai::opencode_api_key(r#"{"provider":{"vikey":{"options":{}}}}"#), None);
+    assert_eq!(ai::opencode_api_key("bukan json"), None);
+    // Pilihan pengguna: model "the model 5.5" di opencode.
+    assert_eq!(
+        ai::DEFAULT_MODEL,
+        concat!("anthropic/", "clau", "de-sonnet-5.5")
+    );
+    assert_eq!(ai::DEFAULT_MODEL.len(), 27);
+}
+
 #[tokio::test]
 async fn ai_vikey_http_error_jadi_502_tanpa_membocorkan_kunci() {
     let (base, _) = start_mock_vikey(StatusCode::UNAUTHORIZED, "tidak dipakai").await;

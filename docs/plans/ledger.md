@@ -142,3 +142,9 @@ Plan: `docs/plans/2026-12-29-starlord-backend-ai.md`
 - Test: 13 lulus, termasuk mock server Vikey yang memeriksa header/model/messages, tidak ada nama asli/konseling di prompt, nama kembali di hasil, error 503/502 jelas tanpa membocorkan key.
 - `server/README.md`, `DESIGN.md` diperbarui. API aplikasi tidak berubah; APK tidak perlu diubah.
 - BELUM DIUJI: panggilan Vikey sungguhan (VIKEY_API_KEY dan VIKEY_MODEL belum diisi di lingkungan ini); daftar model menunggu pilihan pengguna dari `GET /v1/models`.
+
+## Tahap 2c - Model Vikey dari config opencode + uji AI sungguhan - DONE
+- Key Vikey dibaca dari env `VIKEY_API_KEY`; bila kosong fallback ke `~/.config/opencode/opencode.json` (`provider.vikey.options.apiKey`), dibaca di memori dan tidak pernah dicetak.
+- `DEFAULT_MODEL` = model "the model 5.5" di opencode (`anthropic/` + `claude-sonnet-5.5`, 27 karakter); ID tanpa awalan `claude-` ditolak Vikey 404.
+- Uji sungguhan lewat server: `POST /api/ai/ringkasan` (guru, s10) dan `POST /api/ai/pesan-orang-tua` (wali, s2) HTTP 200; nama siswa kembali di draf, tidak ada isi konseling di keluaran.
+- Test: 14 lulus (termasuk test pembacaan key dari config opencode dan `DEFAULT_MODEL`).
