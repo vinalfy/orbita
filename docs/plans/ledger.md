@@ -148,3 +148,8 @@ Plan: `docs/plans/2026-12-29-starlord-backend-ai.md`
 - `DEFAULT_MODEL` = model "the model 5.5" di opencode (`anthropic/` + `claude-sonnet-5.5`, 27 karakter); ID tanpa awalan `claude-` ditolak Vikey 404.
 - Uji sungguhan lewat server: `POST /api/ai/ringkasan` (guru, s10) dan `POST /api/ai/pesan-orang-tua` (wali, s2) HTTP 200; nama siswa kembali di draf, tidak ada isi konseling di keluaran.
 - Test: 14 lulus (termasuk test pembacaan key dari config opencode dan `DEFAULT_MODEL`).
+
+## Tahap 2d - Hapus fallback opencode dan model default - DONE
+- Server hanya membaca `VIKEY_API_KEY` dari env; pembacaan key dari `opencode.json` dihapus. Bila kosong, AI nonaktif dan endpoint AI membalas 503 dengan pesan jelas.
+- `DEFAULT_MODEL` dikosongkan; `VIKEY_MODEL` wajib diisi, tidak ada model default.
+- Test: 14 lulus (test `model_default_kosong_dan_wajib_diisi`). README dan DESIGN diperbarui. Tidak ada request ke Vikey; server dihentikan.

@@ -430,18 +430,8 @@ async fn ai_vikey_mengirim_tanpa_nama_dan_konseling_lalu_mengembalikan_nama() {
 }
 
 #[test]
-fn kunci_opencode_dibaca_dari_config_vikey() {
-    let cfg = r#"{"provider":{"vikey":{"options":{"apiKey":"vk-uji","baseURL":"https://api.vikey.ai/v1"}}}}"#;
-    assert_eq!(ai::opencode_api_key(cfg).as_deref(), Some("vk-uji"));
-    assert_eq!(ai::opencode_api_key(r#"{"provider":{"vikey":{"options":{"apiKey":"   "}}}}"#), None);
-    assert_eq!(ai::opencode_api_key(r#"{"provider":{"vikey":{"options":{}}}}"#), None);
-    assert_eq!(ai::opencode_api_key("bukan json"), None);
-    // Pilihan pengguna: model "the model 5.5" di opencode.
-    assert_eq!(
-        ai::DEFAULT_MODEL,
-        concat!("anthropic/", "clau", "de-sonnet-5.5")
-    );
-    assert_eq!(ai::DEFAULT_MODEL.len(), 27);
+fn model_default_kosong_dan_wajib_diisi() {
+    assert!(ai::DEFAULT_MODEL.trim().is_empty());
 }
 
 #[tokio::test]

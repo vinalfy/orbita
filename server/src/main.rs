@@ -3,25 +3,13 @@
 //! Env opsional:
 //!   STARLORD_ADDR  (default 0.0.0.0:8787)
 //!   STARLORD_DB    (default server/starlord.db)
-//!   VIKEY_API_KEY, VIKEY_MODEL (untuk fitur AI; key tidak pernah dicetak)
+//!   VIKEY_API_KEY  (wajib untuk fitur AI; hanya dari env, tidak pernah dicetak)
+//!   VIKEY_MODEL    (wajib untuk fitur AI; ID dari GET https://api.vikey.ai/v1/models)
 //!   VIKEY_BASE_URL (opsional, default https://api.vikey.ai/v1)
 
 use std::net::SocketAddr;
 
 use starlord_server::{ai, open_database, router, AppState};
-
-/// Lokasi config opencode di Windows/macOS/Linux: `~/.config/opencode/opencode.json`.
-fn opencode_config_path() -> Option<std::path::PathBuf> {
-    let home = std::env::var_os("USERPROFILE")
-        .or_else(|| std::env::var_os("HOME"))
-        .map(std::path::PathBuf::from)?;
-    let path = home.join(".config").join("opencode").join("opencode.json");
-    if path.is_file() {
-        Some(path)
-    } else {
-        None
-    }
-}
 
 #[tokio::main]
 async fn main() {
@@ -35,19 +23,7 @@ async fn main() {
     });
 
     let conn = open_database(&db_path).expect("gagal membuka database");
-    let env_key = std::env::var("VIKEY_API_KEY").ok().filter(|k| !k.trim().is_empty());
-    let (api_key, key_source) = match env_key {
-        Some(k) => (Some(k), "env VIKEY_API_KEY"),
-        None => {
-            let cfg_path = opencode_config_path();
-            let key = cfg_path
-                .as_ref()
-                .and_then(|p| std::fs::read_to_string(p).ok())
-                .and_then(|s| ai::opencode_api_key(&s));
-            let source = if key.is_some() { "config opencode" } else { "tidak ada" };
-            (key, source)
-        }
-    };
+    let api_key = std::env::var("VIKEY_API_KEY").ok().filter(|k| !k.trim().is_empty());
     let model = std::env::var("VIKEY_MODEL")
         .ok()
         .filter(|m| !m.trim().is_empty())
@@ -60,11 +36,11 @@ async fn main() {
     println!("STARLORD server: http://{addr}");
     println!("Database: {db_path}");
     let ai_status = match (&api_key, model.trim().is_empty()) {
-        (Some(_), false) => format!("aktif (model {model}, base {ai_base_url}, key dari {key_source})"),
+        (Some(_), false) => format!("aktif (model {model}, base {ai_base_url})"),
         (Some(_), true) => {
             "nonaktif (VIKEY_MODEL belum diatur; lihat GET https://api.vikey.ai/v1/models)".to_string()
         }
-        (None, _) => "nonaktif (VIKEY_API_KEY belum diatur dan config opencode tidak ditemukan)".to_string(),
+        (None, _) => "nonaktif (VIKEY_API_KEY belum diatur)".to_string(),
     };
     println!("AI: {ai_status}");
     println!("Akun contoh: guru/1111 (Guru Mapel), wali/2222 (Wali Kelas), bk/3333 (BK)");

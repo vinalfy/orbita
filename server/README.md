@@ -9,15 +9,16 @@ cd C:\Users\VINO\Documents\STARLORD
 cargo run --manifest-path server\Cargo.toml
 ```
 
-Server memakai key Vikey yang sama dengan opencode: urutannya env `VIKEY_API_KEY`, lalu
-`~/.config/opencode/opencode.json` (`provider.vikey.options.apiKey`) bila env kosong.
-Key dibaca di memori dan tidak pernah dicetak. Model default `anthropic/claude-sonnet-5.5` ("the model 5.5"
-di opencode); bisa diganti lewat `VIKEY_MODEL`. Bila perlu set key lewat env tanpa
-mencetaknya ke layar:
+Server hanya membaca key Vikey dari env `VIKEY_API_KEY`; tidak ada fallback ke config
+opencode atau file lain. Key tidak pernah dicetak. `VIKEY_MODEL` wajib diisi (tidak ada
+model default). Set keduanya di shell yang sama sebelum menjalankan server, tanpa
+mencetak key ke layar:
 
 ```powershell
 $sec = Read-Host "VIKEY_API_KEY" -AsSecureString
 $env:VIKEY_API_KEY = [System.Net.NetworkCredential]::new("", $sec).Password
+$env:VIKEY_MODEL = "<id-model-dari-/v1/models>"
+cargo run --manifest-path server\Cargo.toml
 ```
 
 Default: `http://0.0.0.0:8787`, database `server/starlord.db` (dibuat & di-seed otomatis).
@@ -29,8 +30,8 @@ Env (opsional untuk server; wajib untuk fitur AI):
 |-----|------|
 | `STARLORD_ADDR` | Alamat bind (default `0.0.0.0:8787`) |
 | `STARLORD_DB` | Path file SQLite (default `server/starlord.db`) |
-| `VIKEY_API_KEY` | Kunci API Vikey. Bila kosong, server membaca `provider.vikey.options.apiKey` dari `~/.config/opencode/opencode.json` (key yang sama dengan opencode). Tidak pernah ditulis, dicetak, di-commit, atau dikirim ke APK/log/database. |
-| `VIKEY_MODEL` | ID model Vikey. Default `anthropic/claude-sonnet-5.5` ("the model 5.5"), sudah terbukti HTTP 200 di Vikey. Bisa diganti dari daftar `GET /v1/models`. |
+| `VIKEY_API_KEY` | Kunci API Vikey. Hanya dari env ini; tidak pernah ditulis, dicetak, di-commit, atau dikirim ke APK/log/database. Bila kosong, fitur AI nonaktif. |
+| `VIKEY_MODEL` | ID model Vikey. Wajib diisi, tidak ada default; ambil dari `GET /v1/models`. Bila kosong, fitur AI nonaktif. |
 | `VIKEY_BASE_URL` | Opsional, default `https://api.vikey.ai/v1` (format [OI]). |
 
 ## Melihat daftar model Vikey
@@ -47,7 +48,7 @@ Pilih salah satu `id` dari respons (bentuknya `provider/nama`), lalu set:
 $env:VIKEY_MODEL = "provider/nama"
 ```
 
-Server membaca `VIKEY_MODEL` saat mulai, jadi jalankan ulang server setelah mengubahnya. Jika `VIKEY_API_KEY` kosong (dan config opencode tidak ada) atau `VIKEY_MODEL` kosong, endpoint AI membalas 503 dengan pesan jelas.
+Server membaca `VIKEY_API_KEY` dan `VIKEY_MODEL` saat mulai, jadi jalankan ulang server setelah mengubahnya. Jika `VIKEY_API_KEY` kosong atau `VIKEY_MODEL` kosong, server menandai AI nonaktif saat mulai dan endpoint AI membalas 503 dengan pesan jelas.
 
 ## Data yang dikirim ke AI
 

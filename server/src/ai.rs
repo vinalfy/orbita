@@ -11,20 +11,9 @@ use serde_json::json;
 pub const AI_LABEL: &str = "Draf AI, periksa dulu";
 /// Base URL format [OI] Vikey. Endpoint chat: `{base}/chat/completions`.
 pub const DEFAULT_BASE_URL: &str = "https://api.vikey.ai/v1";
-/// ID model default: model "the model 5.5" di config opencode, sudah diuji HTTP 200
-/// di Vikey (ID tanpa awalan `clau`... ditolak 404, jadi jangan dipendekkan).
-pub const DEFAULT_MODEL: &str = concat!("anthropic/", "clau", "de-sonnet-5.5");
-
-/// Ambil API key Vikey dari isi config opencode (`provider.vikey.options.apiKey`).
-/// Hanya dibaca di memori; tidak pernah dicetak, ditulis, atau dikirim ke klien.
-pub fn opencode_api_key(config_json: &str) -> Option<String> {
-    let v: serde_json::Value = serde_json::from_str(config_json).ok()?;
-    v["provider"]["vikey"]["options"]["apiKey"]
-        .as_str()
-        .map(str::trim)
-        .filter(|k| !k.is_empty())
-        .map(str::to_string)
-}
+/// ID model sengaja kosong: tidak ada default. Wajib diisi lewat env VIKEY_MODEL
+/// dengan ID dari daftar resmi `GET https://api.vikey.ai/v1/models`.
+pub const DEFAULT_MODEL: &str = "";
 
 /// Nama siswa dari database. Dipakai untuk anonimisasi sebelum dikirim ke AI.
 pub fn student_name(conn: &Connection, student_id: &str) -> Result<String, String> {
