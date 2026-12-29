@@ -7,7 +7,7 @@ tempat (buku, Excel, chat), sehingga sulit melihat riwayat satu siswa secara
 utuh. STARLORD menyatukan catatan itu di satu tempat.
 
 Cakupan sekarang: **frontend untuk ketiga peran**, **backend lokal** (`server/`,
-Rust Axum + SQLite di laptop sekolah), dan **fitur AI** (Claude API lewat server).
+Rust Axum + SQLite di laptop sekolah), dan **fitur AI** (Vikey API lewat server).
 Semua data **fiktif**; tidak ada nama/data siswa asli. Server hanya untuk jaringan
 lokal (emulator / Wi-Fi sekolah) dan **tidak boleh diekspos ke internet**.
 
@@ -74,28 +74,29 @@ otomatis, membuat janji konseling baru, dan eksposur server ke internet.
   - Tanpa token / token palsu → 401; body JSON tidak valid dicek setelah auth (401).
 - **Tidak pernah ada endpoint yang mengirim isi/topik/tanggal konseling ke non-BK.**
 
-## AI (Claude API lewat server)
+## AI (Vikey API lewat server)
 
 - Ringkasan riwayat siswa dan draf pesan orang tua dibuat **server** memanggil
-  Claude API (`https://api.anthropic.com/v1/messages`, header `x-api-key`,
-  `anthropic-version: 2023-06-01`).
-- **Model:** dicek di dokumentasi resmi Claude Platform (halaman Models overview).
-  Dokumentasi menyebut **Sonnet 5.6** sebagai pilihan utama untuk sebagian besar
-  beban kerja; ID model di halaman itu dirender kosong di salinan yang bisa
-  dibaca, jadi ID persisnya **tidak bisa dikonfirmasi** dari dokumen. Karena itu
-  `DEFAULT_MODEL` sengaja kosong dan model diatur lewat env `ANTHROPIC_MODEL`
-  (mis. ID Sonnet terbaru dari dashboard Anthropic). Bila kosong, server
+  Vikey API format [OI] (`POST https://api.vikey.ai/v1/chat/completions`, header
+  `Authorization: Bearer`, body `model`, `messages` system + user). Base URL bisa
+  diubah lewat env `VIKEY_BASE_URL` (default `https://api.vikey.ai/v1`).
+- **Model:** tidak ditebak. `DEFAULT_MODEL` sengaja kosong; ID model diambil dari
+  daftar resmi `GET https://api.vikey.ai/v1/models` (perintahnya ada di
+  `server/README.md`), lalu diisi lewat env `VIKEY_MODEL`. Bila kosong, server
   mengembalikan pesan error yang jelas (bukan 500).
-- **Kunci** hanya dari env `ANTHROPIC_API_KEY` di server; tidak pernah ada di APK,
-  git, log, atau database.
+- **Kunci** hanya dari env `VIKEY_API_KEY` di server; tidak pernah ditulis, dicetak,
+  atau di-commit; tidak pernah ada di APK, git, log, atau database.
 - **Catatan konseling tidak pernah dikirim ke AI**: konteks hanya siswa, absensi,
   kejadian, tindak lanjut (fungsi `ai::context_for` tidak menyentuh tabel
   `konseling`/`kasus`; diuji).
+- **Nama siswa disamarkan**: sebelum prompt dikirim, nama siswa diganti dengan
+  `Siswa` (`ai::anonymize`); nama asli dikembalikan di hasil draf
+  (`ai::restore_name`). Diuji dengan server Vikey tiruan yang memeriksa isi request.
 - **Keluaran** selalu berlabel **"Draf AI, periksa dulu"**, tampil di textarea yang
   bisa diedit, **tidak pernah dikirim otomatis**.
 - Tanpa kunci: server membalas 503 dengan pesan "AI belum dikonfigurasi: set
-  ANTHROPIC_API_KEY di server lalu jalankan ulang server." Fitur AI dilaporkan
-  sebagai **BELUM DIUJI** dengan panggilan sungguhan sampai kunci tersedia.
+  VIKEY_API_KEY di server lalu jalankan ulang server." Fitur AI dilaporkan
+  sebagai **BELUM DIUJI** dengan panggilan sungguhan sampai kunci dan model tersedia.
 
 ## Navigation (mobile)
 
@@ -285,5 +286,5 @@ Tidak dipakai pada tahap ini (dicadangkan opsional, maksimal satu dan ringan).
 | `rusqlite` 0.32 (bundled) | server | SQLite tertanam tanpa instalasi terpisah. |
 | `argon2` 0.5 | server | Hash PIN (Argon2id) sesuai standar password hashing. |
 | `rand` 0.8 | server | Token sesi acak. |
-| `reqwest` 0.12 (json, native-tls) | server | Memanggil Claude API lewat HTTPS. |
+| `reqwest` 0.12 (json, native-tls) | server | Memanggil Vikey API lewat HTTPS. |
 | `tower`, `http-body-util` (dev) | test server | Menguji router Axum tanpa membuka port. |

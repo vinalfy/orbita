@@ -135,3 +135,10 @@ Plan: `docs/plans/2026-12-29-starlord-backend-ai.md`
   kunci (pesan jelas), tema gelap, keluar.
 - BELUM DIUJI: panggilan AI sungguhan (ANTHROPIC_API_KEY tidak ada di lingkungan
   ini), HP fisik via Wi-Fi, build rilis bertanda tangan.
+
+## Tahap 2b - Penyedia AI pindah ke Vikey - DONE
+- `server/src/ai.rs`: Chat Completions Vikey format [OI] (`POST {VIKEY_BASE_URL}/chat/completions`, `Authorization: Bearer`); key dari `VIKEY_API_KEY`, model dari `VIKEY_MODEL` (default kosong, tidak ditebak).
+- Nama siswa diganti "Siswa" sebelum dikirim, lalu dikembalikan di draf; konseling/kasus tetap tidak pernah masuk konteks.
+- Test: 13 lulus, termasuk mock server Vikey yang memeriksa header/model/messages, tidak ada nama asli/konseling di prompt, nama kembali di hasil, error 503/502 jelas tanpa membocorkan key.
+- `server/README.md`, `DESIGN.md` diperbarui. API aplikasi tidak berubah; APK tidak perlu diubah.
+- BELUM DIUJI: panggilan Vikey sungguhan (VIKEY_API_KEY dan VIKEY_MODEL belum diisi di lingkungan ini); daftar model menunggu pilihan pengguna dari `GET /v1/models`.

@@ -6,7 +6,7 @@
 
 **Goal:** Selesaikan frontend ketiga peran (Guru Mapel, Wali Kelas, BK) dengan state
 kosong/memuat/error dan motion 150–250 ms, lalu backend lokal Axum + SQLite dengan
-login Argon2, otorisasi per peran, dan fitur AI Claude API yang tidak pernah
+login Argon2, otorisasi per peran, dan fitur AI Vikey API yang tidak pernah
 menyentuh catatan konseling. Data tetap fiktif. Commit per tahap.
 
 **Architecture:** Aplikasi Dioxus memanggil server lokal lewat `src/api.rs`
@@ -19,7 +19,7 @@ server. `server/` adalah crate terpisah (`starlord-server`) dengan `lib.rs`
 ## Global Constraints (tambahan dari Tahap 1)
 
 - Catatan konseling tidak pernah dikirim ke non-BK dan tidak pernah masuk prompt AI.
-- `ANTHROPIC_API_KEY` hanya dari env server; tidak di APK/git/log.
+- `VIKEY_API_KEY` hanya dari env server; tidak di APK/git/log. (Catatan: penyedia AI diganti dari Claude API langsung ke Vikey API format [OI].)
 - Output AI selalu berlabel "Draf AI, periksa dulu", bisa diedit, tidak auto-kirim.
 - Alamat server bisa diedit di layar Masuk; default `http://10.0.2.2:8787`.
 - Hanya izin INTERNET + cleartext khusus debug (`android/AndroidManifest.xml`).

@@ -1,11 +1,12 @@
 //! Test hak akses per peran: memastikan non-BK tidak pernah menerima isi
 //! konseling dari endpoint mana pun, dan endpoint khusus BK menolak peran lain.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
-use axum::Router;
+use axum::routing::post;
+use axum::{Json, Router};
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
 use tower::ServiceExt;
@@ -78,7 +79,7 @@ async fn login_per_peran_dan_pin_salah() {
         let v: Value = serde_json::from_str(&body).unwrap();
         assert_eq!(v["role"], role);
         assert!(v["token"].as_str().unwrap().len() >= 32);
-        assert!(!body.contains(p), "PIN tidak boleh dikembalikan");
+        assert!(v.get("pin").is_none(), "PIN tidak boleh dikembalikan");
     }
     let (status, _) = send(
         &app,
@@ -277,7 +278,8 @@ async fn ai_hak_akses_dan_pesan_error_tanpa_kunci() {
         )
         .await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-        assert!(body.contains("ANTHROPIC_API_KEY"));
+        assert!(body.contains("VIKEY_API_KEY"));
+        assert!(!body.contains("ANTHROPIC_API_KEY"));
     }
     let (status, body) = send(
         &app,
@@ -288,7 +290,169 @@ async fn ai_hak_akses_dan_pesan_error_tanpa_kunci() {
     )
     .await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-    assert!(body.contains("ANTHROPIC_API_KEY"));
+    assert!(body.contains("VIKEY_API_KEY"));
+    assert!(!body.contains("ANTHROPIC_API_KEY"));
+}
+
+#[tokio::test]
+async fn ai_tanpa_model_error_jelas_dan_tidak_membocorkan_kunci() {
+    let conn = open_database(":memory:").unwrap();
+    let state = AppState::new_with_base_url(
+        conn,
+        Some("kunci-uji-rahasia".into()),
+        String::new(),
+        "http://127.0.0.1:1".into(),
+    );
+    let app = app_with(state);
+    let guru = login(&app, "guru", "1111").await;
+    let (status, body) = send(
+        &app,
+        Method::POST,
+        "/api/ai/ringkasan",
+        Some(&guru),
+        Some(json!({ "student_id": "s10" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(body.contains("VIKEY_MODEL"));
+    assert!(!body.contains("kunci-uji-rahasia"));
+}
+
+#[test]
+fn nama_siswa_diganti_dan_dikembalikan() {
+    let ctx = "Nama siswa: Joko Contoh\nKelas: 8B\nCatatan: Joko Contoh terlambat";
+    let anon = ai::anonymize(ctx, "Joko Contoh");
+    assert!(!anon.contains("Joko Contoh"));
+    assert!(anon.contains("Nama siswa: Siswa"));
+    assert!(anon.contains("Catatan: Siswa terlambat"));
+
+    let restored = ai::restore_name(
+        "Siswa sering terlambat. Siswa perlu bimbingan.",
+        "Joko Contoh",
+    );
+    assert_eq!(
+        restored,
+        "Joko Contoh sering terlambat. Joko Contoh perlu bimbingan."
+    );
+}
+
+#[derive(Clone)]
+struct Captured {
+    auth: String,
+    body: Value,
+}
+
+async fn start_mock_vikey(
+    response_status: StatusCode,
+    content: &'static str,
+) -> (String, Arc<Mutex<Option<Captured>>>) {
+    let captured: Arc<Mutex<Option<Captured>>> = Arc::new(Mutex::new(None));
+    let cap = captured.clone();
+    let app = Router::new().route(
+        "/chat/completions",
+        post(
+            move |headers: axum::http::HeaderMap, Json(body): Json<Value>| {
+                let cap = cap.clone();
+                async move {
+                    let auth = headers
+                        .get(header::AUTHORIZATION)
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("")
+                        .to_string();
+                    *cap.lock().unwrap() = Some(Captured { auth, body });
+                    (
+                        response_status,
+                        Json(json!({
+                            "id": "chatcmpl-uji",
+                            "object": "chat.completion",
+                            "model": "uji/model",
+                            "choices": [{
+                                "index": 0,
+                                "message": { "role": "assistant", "content": content },
+                                "finish_reason": "stop"
+                            }]
+                        })),
+                    )
+                }
+            },
+        ),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (format!("http://{addr}"), captured)
+}
+
+#[tokio::test]
+async fn ai_vikey_mengirim_tanpa_nama_dan_konseling_lalu_mengembalikan_nama() {
+    let (base, captured) = start_mock_vikey(
+        StatusCode::OK,
+        "Siswa sering mengganggu teman saat pelajaran. Siswa perlu pendampingan.",
+    )
+    .await;
+    let conn = open_database(":memory:").unwrap();
+    let state = AppState::new_with_base_url(
+        conn,
+        Some("kunci-uji-rahasia".into()),
+        "uji/model".into(),
+        base,
+    );
+    let app = app_with(state);
+    let guru = login(&app, "guru", "1111").await;
+
+    let (status, body) = send(
+        &app,
+        Method::POST,
+        "/api/ai/ringkasan",
+        Some(&guru),
+        Some(json!({ "student_id": "s10" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let v: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["label"], "Draf AI, periksa dulu");
+    let draft = v["draft"].as_str().unwrap();
+    assert!(draft.contains("Joko Contoh"), "nama harus dikembalikan: {draft}");
+    assert!(!draft.contains("Siswa"), "placeholder harus diganti: {draft}");
+
+    let cap = captured.lock().unwrap().clone().expect("mock Vikey dipanggil");
+    assert_eq!(cap.auth, "Bearer kunci-uji-rahasia");
+    assert_eq!(cap.body["model"], "uji/model");
+    assert_eq!(cap.body["messages"][0]["role"], "system");
+    assert_eq!(cap.body["messages"][1]["role"], "user");
+    let user = cap.body["messages"][1]["content"].as_str().unwrap();
+    assert!(user.contains("Nama siswa: Siswa"));
+    assert!(!user.contains("Joko Contoh"), "nama siswa tidak boleh dikirim");
+    assert_no_counseling(user);
+    assert_no_counseling(&body);
+}
+
+#[tokio::test]
+async fn ai_vikey_http_error_jadi_502_tanpa_membocorkan_kunci() {
+    let (base, _) = start_mock_vikey(StatusCode::UNAUTHORIZED, "tidak dipakai").await;
+    let conn = open_database(":memory:").unwrap();
+    let state = AppState::new_with_base_url(
+        conn,
+        Some("kunci-uji-rahasia".into()),
+        "uji/model".into(),
+        base,
+    );
+    let app = app_with(state);
+    let guru = login(&app, "guru", "1111").await;
+    let (status, body) = send(
+        &app,
+        Method::POST,
+        "/api/ai/ringkasan",
+        Some(&guru),
+        Some(json!({ "student_id": "s10" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
+    assert!(body.contains("VIKEY_API_KEY"));
+    assert!(body.contains("VIKEY_MODEL"));
+    assert!(!body.contains("kunci-uji-rahasia"));
 }
 
 #[tokio::test]

@@ -28,19 +28,31 @@ pub struct AppState {
     pub db: Mutex<Connection>,
     pub sessions: Sessions,
     pub http: reqwest::Client,
-    /// Dibaca dari ANTHROPIC_API_KEY saat server mulai. Tidak pernah dikirim ke klien/log.
+    /// Dibaca dari VIKEY_API_KEY saat server mulai. Tidak pernah dikirim ke klien/log.
     pub api_key: Option<String>,
     pub model: String,
+    pub ai_base_url: String,
 }
 
 impl AppState {
     pub fn new(conn: Connection, api_key: Option<String>, model: String) -> Arc<Self> {
+        Self::new_with_base_url(conn, api_key, model, ai::DEFAULT_BASE_URL.to_string())
+    }
+
+    /// Sama seperti `new`, tetapi base URL AI bisa diarahkan ke server tiruan saat test.
+    pub fn new_with_base_url(
+        conn: Connection,
+        api_key: Option<String>,
+        model: String,
+        ai_base_url: String,
+    ) -> Arc<Self> {
         Arc::new(Self {
             db: Mutex::new(conn),
             sessions: Sessions::new(),
             http: reqwest::Client::new(),
             api_key,
             model,
+            ai_base_url,
         })
     }
 }
@@ -460,30 +472,40 @@ async fn run_ai(state: Arc<AppState>, session: Session, student_id: String, kind
             "Hanya wali kelas dan BK yang bisa membuat draf pesan orang tua.",
         ));
     }
-    let api_key = state.api_key.clone().ok_or_else(|| {
-        ApiError::service_unavailable(
-            "AI belum dikonfigurasi: set ANTHROPIC_API_KEY di server lalu jalankan ulang server.",
-        )
-    })?;
+    let api_key = state
+        .api_key
+        .clone()
+        .filter(|k| !k.trim().is_empty())
+        .ok_or_else(|| {
+            ApiError::service_unavailable(
+                "AI belum dikonfigurasi: set VIKEY_API_KEY di server lalu jalankan ulang server.",
+            )
+        })?;
     if state.model.trim().is_empty() {
         return Err(ApiError::service_unavailable(
-            "AI belum dikonfigurasi: set ANTHROPIC_MODEL di server (ID model Claude resmi) lalu jalankan ulang server.",
+            "AI belum dikonfigurasi: set VIKEY_MODEL di server (pilih ID dari GET https://api.vikey.ai/v1/models) lalu jalankan ulang server.",
         ));
     }
-    let context = {
+    let (name, context) = {
         let conn = state.db.lock().unwrap();
-        ai::context_for(&conn, &student_id).map_err(ApiError::not_found)?
+        let name = ai::student_name(&conn, &student_id).map_err(ApiError::not_found)?;
+        let context = ai::context_for(&conn, &student_id).map_err(ApiError::not_found)?;
+        (name, context)
     };
-    let text = ai::call_claude(
+    // Nama siswa tidak ikut dikirim ke Vikey; konseling juga tidak pernah ada di context.
+    let prompt_context = ai::anonymize(&context, &name);
+    let text = ai::call_vikey(
         &state.http,
+        &state.ai_base_url,
         &api_key,
         &state.model,
         ai::system_prompt(kind),
-        &ai::user_prompt(kind, &context),
+        &ai::user_prompt(kind, &prompt_context),
     )
     .await
     .map_err(ApiError::bad_gateway)?;
-    Ok(Json(AiRes { draft: text, label: ai::AI_LABEL }))
+    let draft = ai::restore_name(&text, &name);
+    Ok(Json(AiRes { draft, label: ai::AI_LABEL }))
 }
 
 async fn ai_ringkasan(

@@ -1,19 +1,47 @@
-//! Integrasi Claude API untuk ringkasan riwayat siswa dan draf pesan orang tua.
-//! Kunci hanya dibaca dari env ANTHROPIC_API_KEY di server; tidak pernah dikirim ke
+//! Integrasi Vikey API (format [OI]) untuk ringkasan riwayat siswa dan draf pesan orang tua.
+//! Kunci hanya dibaca dari env VIKEY_API_KEY di server; tidak pernah dikirim ke
 //! aplikasi, ditulis ke log, atau disimpan di database.
 //! Catatan konseling tidak pernah ikut ke prompt: konteks hanya dibangun dari
-//! data siswa, absensi, kejadian, dan tindak lanjut.
+//! data siswa, absensi, kejadian, dan tindak lanjut. Nama siswa diganti "Siswa"
+//! sebelum dikirim ke Vikey, lalu dikembalikan di hasil.
 
 use rusqlite::{params, Connection};
 use serde_json::json;
 
 pub const AI_LABEL: &str = "Draf AI, periksa dulu";
-const CLAUDE_URL: &str = "https://api.anthropic.com/v1/messages";
-const ANTHROPIC_VERSION: &str = "2023-06-01";
-/// Model default mengikuti dokumentasi resmi Claude Platform (Models overview:
-/// Sonnet 5.6 adalah pilihan utama untuk sebagian besar beban kerja). Bisa diganti
-/// lewat env ANTHROPIC_MODEL tanpa mengubah kode.
+/// Base URL format [OI] Vikey. Endpoint chat: `{base}/chat/completions`.
+pub const DEFAULT_BASE_URL: &str = "https://api.vikey.ai/v1";
+/// ID model sengaja kosong: jangan menebak. Isi lewat env VIKEY_MODEL dari
+/// daftar resmi `GET https://api.vikey.ai/v1/models`.
 pub const DEFAULT_MODEL: &str = "";
+
+/// Nama siswa dari database. Dipakai untuk anonimisasi sebelum dikirim ke AI.
+pub fn student_name(conn: &Connection, student_id: &str) -> Result<String, String> {
+    conn.query_row(
+        "SELECT name FROM students WHERE id = ?1",
+        params![student_id],
+        |r| r.get(0),
+    )
+    .map_err(|_| "Siswa tidak ditemukan.".to_string())
+}
+
+/// Ganti nama siswa dengan "Siswa" sebelum prompt dikirim ke Vikey.
+pub fn anonymize(text: &str, name: &str) -> String {
+    let name = name.trim();
+    if name.is_empty() {
+        return text.to_string();
+    }
+    text.replace(name, "Siswa")
+}
+
+/// Kembalikan nama siswa asli di hasil AI (placeholder "Siswa" diganti nama).
+pub fn restore_name(text: &str, name: &str) -> String {
+    let name = name.trim();
+    if name.is_empty() || name == "Siswa" {
+        return text.to_string();
+    }
+    text.replace("Siswa", name)
+}
 
 /// Konteks siswa untuk AI. Sengaja TIDAK menyentuh tabel `konseling` maupun `kasus`.
 pub fn context_for(conn: &Connection, student_id: &str) -> Result<String, String> {
@@ -128,54 +156,50 @@ pub fn user_prompt(kind: AiKind, context: &str) -> String {
     }
 }
 
-/// Panggil Claude API. Mengembalikan teks jawaban atau pesan error yang aman ditampilkan.
-pub async fn call_claude(
+/// Panggil Vikey API format [OI] (`POST {base}/chat/completions`).
+/// Mengembalikan teks jawaban atau pesan error yang aman ditampilkan (tanpa kunci).
+pub async fn call_vikey(
     client: &reqwest::Client,
+    base_url: &str,
     api_key: &str,
     model: &str,
     system: &str,
     user: &str,
 ) -> Result<String, String> {
+    let url = format!("{}/chat/completions", base_url.trim_end_matches('/'));
     let body = json!({
-        "model": model,
+        "model": model.trim(),
         "max_tokens": 700,
-        "system": system,
-        "messages": [{ "role": "user", "content": user }],
+        "messages": [
+            { "role": "system", "content": system },
+            { "role": "user", "content": user }
+        ]
     });
     let resp = client
-        .post(CLAUDE_URL)
-        .header("x-api-key", api_key)
-        .header("anthropic-version", ANTHROPIC_VERSION)
+        .post(&url)
+        .header("Authorization", format!("Bearer {api_key}"))
         .header("content-type", "application/json")
         .json(&body)
         .timeout(std::time::Duration::from_secs(45))
         .send()
         .await
-        .map_err(|_| "Tidak bisa menghubungi Claude API. Periksa koneksi internet server.".to_string())?;
+        .map_err(|_| "Tidak bisa menghubungi Vikey API. Periksa koneksi internet server.".to_string())?;
 
     let status = resp.status();
     if !status.is_success() {
         return Err(format!(
-            "Claude API menolak permintaan (HTTP {}). Periksa ANTHROPIC_API_KEY dan ANTHROPIC_MODEL di server.",
+            "Vikey API menolak permintaan (HTTP {}). Periksa VIKEY_API_KEY dan VIKEY_MODEL di server.",
             status.as_u16()
         ));
     }
     let value: serde_json::Value = resp
         .json()
         .await
-        .map_err(|_| "Jawaban Claude API tidak bisa dibaca.".to_string())?;
-    let text = value["content"]
-        .as_array()
-        .and_then(|blocks| {
-            blocks.iter().find_map(|b| {
-                if b["type"] == "text" {
-                    b["text"].as_str().map(|s| s.trim().to_string())
-                } else {
-                    None
-                }
-            })
-        })
+        .map_err(|_| "Jawaban Vikey API tidak bisa dibaca.".to_string())?;
+    let text = value["choices"][0]["message"]["content"]
+        .as_str()
+        .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| "Claude API tidak mengembalikan teks.".to_string())?;
+        .ok_or_else(|| "Vikey API tidak mengembalikan teks.".to_string())?;
     Ok(text)
 }

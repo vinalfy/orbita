@@ -6,19 +6,47 @@ Server lokal untuk aplikasi STARLORD. Semua data fiktif. Jangan diekspos ke inte
 
 ```powershell
 cd C:\Users\VINO\Documents\STARLORD
+# Set key tanpa mencetaknya ke layar:
+$sec = Read-Host "VIKEY_API_KEY" -AsSecureString
+$env:VIKEY_API_KEY = [System.Net.NetworkCredential]::new("", $sec).Password
+$env:VIKEY_MODEL = "provider/nama-pilihanmu"     # ID dari daftar /v1/models (lihat di bawah)
 cargo run --manifest-path server\Cargo.toml
 ```
 
 Default: `http://0.0.0.0:8787`, database `server/starlord.db` (dibuat & di-seed otomatis).
+API aplikasi tidak berubah, jadi APK yang sudah ada tetap kompatibel.
 
-Env opsional:
+Env (opsional untuk server; wajib untuk fitur AI):
 
 | Env | Arti |
 |-----|------|
 | `STARLORD_ADDR` | Alamat bind (default `0.0.0.0:8787`) |
 | `STARLORD_DB` | Path file SQLite (default `server/starlord.db`) |
-| `ANTHROPIC_API_KEY` | Kunci Claude API untuk fitur AI. Tidak pernah dikirim ke APK, git, atau log. |
-| `ANTHROPIC_MODEL` | ID model Claude resmi, misalnya dari halaman Models overview di dokumentasi Claude Platform. Default kosong (ID belum terverifikasi), jadi fitur AI baru aktif setelah env ini diisi. |
+| `VIKEY_API_KEY` | Kunci API Vikey. Hanya dibaca server dari env; jangan tulis, cetak, atau commit. Tidak pernah dikirim ke APK, log, atau database. |
+| `VIKEY_MODEL` | ID model Vikey pilihanmu. Jangan menebak; ambil dari `GET /v1/models`. Default kosong. |
+| `VIKEY_BASE_URL` | Opsional, default `https://api.vikey.ai/v1` (format [OI]). |
+
+## Melihat daftar model Vikey
+
+Daftar model yang bisa dipakai bergantung pada API key kamu. Dengan `VIKEY_API_KEY` sudah di-set di shell yang sama:
+
+```powershell
+curl.exe -s https://api.vikey.ai/v1/models -H "Authorization: Bearer $env:VIKEY_API_KEY"
+```
+
+Pilih salah satu `id` dari respons (bentuknya `provider/nama`), lalu set:
+
+```powershell
+$env:VIKEY_MODEL = "provider/nama"
+```
+
+Server membaca `VIKEY_MODEL` saat mulai, jadi jalankan ulang server setelah mengubahnya. Jika `VIKEY_API_KEY` atau `VIKEY_MODEL` kosong, endpoint AI membalas 503 dengan pesan jelas.
+
+## Data yang dikirim ke AI
+
+- Hanya data siswa, absensi, kejadian, dan tindak lanjut. Catatan konseling dan kasus tidak pernah diambil dari database untuk prompt.
+- Nama siswa diganti dengan `Siswa` sebelum dikirim ke Vikey; nama asli dikembalikan di hasil draf oleh server.
+- Kunci hanya dikirim ke Vikey lewat header `Authorization: Bearer`; tidak pernah dicetak ke log.
 
 ## Akun contoh
 
