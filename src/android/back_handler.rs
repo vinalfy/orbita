@@ -1,35 +1,27 @@
-//! Penerima sinyal tombol Back Android.
-//! Saat ini berfungsi sebagai uji kecil: menghitung berapa kali Back ditekan.
+//! Penerima sinyal tombol Back Android -> logika back aplikasi:
+//! tutup overlay, pop back-stack, atau tekan dua kali untuk keluar.
 
 use dioxus::prelude::*;
 use tokio::sync::mpsc;
 
 use super::bridge::register_back_handler;
-
-/// Jumlah tekanan tombol Back yang diterima lewat JNI bridge (uji kecil).
-pub static BACK_COUNT: GlobalSignal<u32> = Signal::global(|| 0);
+use crate::state::use_app_state;
 
 #[component]
 pub fn GlobalBackHandler() -> Element {
+    let st = use_app_state();
+
     use_effect(move || {
         let (tx, mut rx) = mpsc::unbounded_channel::<()>();
         register_back_handler(tx);
 
         spawn(async move {
             while rx.recv().await.is_some() {
-                *BACK_COUNT.write() += 1;
+                let mut st = st;
+                st.press_back();
             }
         });
     });
 
     rsx! {}
-}
-
-/// Penanda visual untuk uji JNI bridge: tampilkan jumlah tekanan Back.
-#[component]
-pub fn BackProbe() -> Element {
-    rsx! {
-        GlobalBackHandler {}
-        p { class: "probe", "Back ditekan: {BACK_COUNT.read()}" }
-    }
 }

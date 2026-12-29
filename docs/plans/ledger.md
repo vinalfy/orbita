@@ -38,3 +38,75 @@ Spec: `DESIGN.md`
   emulator, system-image android-37, AVD "Medium_Phone").
 - Kurang: NDK, CMake, cmdline-tools, target rustup Android, env vars
   (JAVA_HOME/ANDROID_HOME/NDK_HOME), PATH adb/emulator.
+## Toolchain Android - terpasang & terverifikasi
+- NDK 28.2.13676358 + CMake 3.22.1 + cmdline-tools terpasang di
+  `%LOCALAPPDATA%\Android\Sdk`; target rustup `aarch64-linux-android`,
+  `armv7-linux-androideabi`, `i686-linux-android`, `x86_64-linux-android`.
+- Emulator AVD `Medium_Phone_API_37.0` (Android 17, 1080x2400) jalan sebagai
+  `emulator-5554`; app `dev.starlord.app` (MainActivity `dev.dioxus.main`)
+  terpasang dan bisa diluncurkan lewat `am`/`monkey`.
+- Env vars tidak persisten antar shell; `dx serve --android` butuh
+  `JAVA_HOME` = JBR Android Studio, `ANDROID_HOME`/`ANDROID_SDK_ROOT`,
+  `NDK_HOME`/`ANDROID_NDK_HOME`, PATH berisi `%USERPROFILE%\.cargo\bin`.
+  Launcher: `%TEMP%\run_dx_android.ps1`. Incremental rebuild dx ~17-30 dtk
+  (build pertama 1008 dtk).
+
+## Ruling versi dioxus/dx
+- Ruling: **pin dioxus 0.7.10 + dx 0.7.10** (crates.io belum punya 0.7.12;
+  dx 0.7.12 meminta dioxus 0.7.12). dx 0.7.10 diunduh dari GitHub release resmi
+  (sha256 cocok `45eb4f87...dd1531`), backup dx 0.7.12 di
+  `%TEMP%\dx0710\dx-0.7.12-backup.exe`. Jangan jalankan `dx self-update`
+  (akan menawarkan 0.7.12 lagi); abaikan WARN "new dx version available".
+  Cost if wrong: nol; dx 0.7.10 cocok dengan Cargo.lock yang ter-commit.
+
+## JNI back button & keluar aplikasi
+- `MainActivity.kt`: `OnBackPressedCallback(true)` memanggil `private external fun onBack()`
+  -> `Java_dev_dioxus_main_MainActivity_onBack` (env + GlobalRef activity disimpan
+  sekali, sinyal dikirim lewat channel tokio). Rust memanggil `exitApp()` di
+  MainActivity lewat JNI saat Back ditekan dua kali di layar paling awal.
+- `OnBackPressedCallback` menelan semua Back saat app di depan, jadi `finish()`
+  dipanggil eksplisit dari Rust (`finishAndRemoveTask()` via `runOnUiThread`).
+- Terverifikasi di emulator: sheet profil/FAB tertutup oleh Back, Back mem-pop
+  back-stack (Kasus -> Hari Ini), di root muncul "Tekan sekali lagi untuk keluar",
+  Back kedua menutup app (proses mati, topResumedActivity bukan starlord).
+- Catatan: log libc `FORTIFY: pthread_mutex_lock called on a destroyed mutex`
+  sering muncul saat proses dimatikan; tidak menyebabkan crash UI.
+
+## Task 2-6: token, state, shell mobile, komponen dasar, role picker - DONE
+- `assets/main.css`: token terang/gelap (`.app[data-theme="dark"]`), Roboto,
+  radius 12/16, `--sat`/`--sab` dari `env(safe-area-inset-*)`, skala tipe
+  12/14/16/20/22, `.num` tabular, `:focus-visible`, reduced-motion, gaya
+  komponen (btn, badge, avatar, app-bar, bottom-nav, FAB, sheet, student-row,
+  snackbar), reflow layar lebar.
+- Kontras: semua pasangan teks >= 4.5:1 dan border kontrol >= 3.0:1 di kedua
+  tema (dihitung dengan skrip; `--border-strong` gelap dinaikkan ke #6c7589,
+  `--accent` gelap #7b8cff, `--accent-contrast` gelap #1a1d29).
+- `src/state.rs`: `Role`, `Theme`, `Screen` (tanpa RolePicker; layar pembuka =
+  `role: Option<Role>`), `AppState` (role, theme, screen, back, sheet_open,
+  profile_open, selected_student, selected_kasus, data, exit_hint), `navigate`,
+  `jump_tab`, `go_back` (overlay -> pop -> double-back), `press_back`,
+  `switch_role`, `toggle_theme`/`set_theme`, `open_sheet`/`open_profile`,
+  `can_read_konseling`, `menu_for`.
+- `src/app.rs`: root `.app[data-theme]`, RolePicker bila role None, shell
+  (AppBar + layar + BottomNav + FAB + sheet profil + sheet catat kejadian
+  placeholder), ExitHint snackbar (auto-hide 2 dtk), Escape di desktop dan
+  Back Android lewat `GlobalBackHandler`.
+- `src/components/`: `icons.rs` (SVG 24x24 `currentColor`: warning, refresh,
+  check, calendar, chat, shield, search, close, back, chevron_right, plus,
+  phone, user, users, sun, moon), `button.rs`, `badge.rs` (ikon+teks),
+  `avatar.rs`, `bottom_sheet.rs` (footer di luar area scroll), `student_row.rs`,
+  `app_bar.rs`, `bottom_nav.rs`.
+- `src/screens/`: `role_picker.rs` (3 kartu peran + tombol tema Gelap/Terang),
+  `mod.rs` (PlaceholderScreen jujur "Segera hadir" untuk layar Task 7+).
+- `src/main.rs`: `pub(crate) MAIN_CSS` + modul app/components/screens/state.
+- `Cargo.toml`: `tokio` (sync, time) dipindah ke dependencies umum (dipakai
+  timer snackbar di desktop juga); `Cargo.lock` tidak berubah.
+- Panah kembali di app bar hanya untuk layar detail (sesuai DESIGN.md); tab
+  tetap mengikuti bottom nav, Back Android tetap mem-pop back-stack.
+- `<html lang="id">` di-set lewat `document::eval` karena template dx tidak
+  menulis atribut lang.
+- Diverifikasi di emulator: role picker terang/gelap, pilih Guru/Wali/BK,
+  bottom nav per peran, profil sheet (ganti tema + ganti peran reset stack),
+  FAB sheet + tutup via Back, Back pop tab, double-back keluar app.
+  Screenshot di `target/shots/` (terang: 01, 05, 17, 23; gelap: 02, 03, 04,
+  24, 25; back/exit: 16, 18, 26).

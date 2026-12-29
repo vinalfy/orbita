@@ -19,4 +19,11 @@ class MainActivity : WryActivity() {
         }
         onBackPressedDispatcher.addCallback(this, callback)
     }
+
+    // Dipanggil dari Rust (JNI) setelah Back ditekan dua kali di layar paling awal.
+    fun exitApp() {
+        runOnUiThread {
+            finishAndRemoveTask()
+        }
+    }
 }
