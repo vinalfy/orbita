@@ -1,0 +1,181 @@
+//! Integrasi Claude API untuk ringkasan riwayat siswa dan draf pesan orang tua.
+//! Kunci hanya dibaca dari env ANTHROPIC_API_KEY di server; tidak pernah dikirim ke
+//! aplikasi, ditulis ke log, atau disimpan di database.
+//! Catatan konseling tidak pernah ikut ke prompt: konteks hanya dibangun dari
+//! data siswa, absensi, kejadian, dan tindak lanjut.
+
+use rusqlite::{params, Connection};
+use serde_json::json;
+
+pub const AI_LABEL: &str = "Draf AI, periksa dulu";
+const CLAUDE_URL: &str = "https://api.anthropic.com/v1/messages";
+const ANTHROPIC_VERSION: &str = "2023-06-01";
+/// Model default mengikuti dokumentasi resmi Claude Platform (Models overview:
+/// Sonnet 5.6 adalah pilihan utama untuk sebagian besar beban kerja). Bisa diganti
+/// lewat env ANTHROPIC_MODEL tanpa mengubah kode.
+pub const DEFAULT_MODEL: &str = "";
+
+/// Konteks siswa untuk AI. Sengaja TIDAK menyentuh tabel `konseling` maupun `kasus`.
+pub fn context_for(conn: &Connection, student_id: &str) -> Result<String, String> {
+    let (name, kelas): (String, String) = conn
+        .query_row(
+            "SELECT name, kelas FROM students WHERE id = ?1",
+            params![student_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .map_err(|_| "Siswa tidak ditemukan.".to_string())?;
+
+    let mut out = String::new();
+    out.push_str(&format!("Nama siswa: {name}\nKelas: {kelas}\n"));
+
+    if let Ok((hadir, tidak)) = conn.query_row(
+        "SELECT hadir, tidak_hadir FROM absensi WHERE student_id = ?1",
+        params![student_id],
+        |r| Ok((r.get::<_, u32>(0)?, r.get::<_, u32>(1)?)),
+    ) {
+        out.push_str(&format!(
+            "Absensi (data contoh): hadir {hadir} hari, tidak hadir {tidak} hari.\n"
+        ));
+    }
+
+    out.push_str("\nRiwayat kejadian:\n");
+    let mut stmt = conn
+        .prepare(
+            "SELECT jenis, waktu, catatan, pencatat, perlu_tindak_lanjut
+             FROM kejadian WHERE student_id = ?1 ORDER BY rowid",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map(params![student_id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, i64>(4)? != 0,
+            ))
+        })
+        .map_err(|e| e.to_string())?;
+    let mut any = false;
+    for row in rows.flatten() {
+        any = true;
+        out.push_str(&format!(
+            "- [{}] {}: {} (dicatat {}{})\n",
+            row.0,
+            row.1,
+            row.2,
+            row.3,
+            if row.4 { ", perlu tindak lanjut" } else { "" }
+        ));
+    }
+    if !any {
+        out.push_str("- (belum ada kejadian)\n");
+    }
+
+    out.push_str("\nTindak lanjut:\n");
+    let mut stmt = conn
+        .prepare("SELECT deskripsi, selesai FROM tindak_lanjut WHERE student_id = ?1")
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map(params![student_id], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? != 0))
+        })
+        .map_err(|e| e.to_string())?;
+    let mut any = false;
+    for row in rows.flatten() {
+        any = true;
+        out.push_str(&format!(
+            "- {} ({})\n",
+            row.0,
+            if row.1 { "selesai" } else { "belum selesai" }
+        ));
+    }
+    if !any {
+        out.push_str("- (tidak ada tindak lanjut)\n");
+    }
+
+    Ok(out)
+}
+
+pub fn system_prompt(kind: AiKind) -> &'static str {
+    match kind {
+        AiKind::Ringkasan => {
+            "Kamu membantu guru di sekolah Indonesia. Tulis ringkasan singkat riwayat siswa \
+             dalam bahasa Indonesia yang jelas dan netral, 3 sampai 5 poin, maksimal 120 kata. \
+             Jangan menambah fakta yang tidak ada di data. Jangan menyebut konseling."
+        }
+        AiKind::PesanOrangTua => {
+            "Kamu membantu wali kelas menulis draf pesan untuk orang tua siswa dalam bahasa \
+             Indonesia yang sopan, hangat, dan singkat (maksimal 120 kata). Draf hanya untuk \
+             ditinjau guru dan tidak dikirim otomatis. Jangan menambah fakta yang tidak ada di data. \
+             Jangan menyebut konseling."
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum AiKind {
+    Ringkasan,
+    PesanOrangTua,
+}
+
+pub fn user_prompt(kind: AiKind, context: &str) -> String {
+    match kind {
+        AiKind::Ringkasan => format!("Buat ringkasan riwayat siswa berikut:\n\n{context}"),
+        AiKind::PesanOrangTua => format!(
+            "Buat draf pesan untuk orang tua berdasarkan riwayat siswa berikut:\n\n{context}"
+        ),
+    }
+}
+
+/// Panggil Claude API. Mengembalikan teks jawaban atau pesan error yang aman ditampilkan.
+pub async fn call_claude(
+    client: &reqwest::Client,
+    api_key: &str,
+    model: &str,
+    system: &str,
+    user: &str,
+) -> Result<String, String> {
+    let body = json!({
+        "model": model,
+        "max_tokens": 700,
+        "system": system,
+        "messages": [{ "role": "user", "content": user }],
+    });
+    let resp = client
+        .post(CLAUDE_URL)
+        .header("x-api-key", api_key)
+        .header("anthropic-version", ANTHROPIC_VERSION)
+        .header("content-type", "application/json")
+        .json(&body)
+        .timeout(std::time::Duration::from_secs(45))
+        .send()
+        .await
+        .map_err(|_| "Tidak bisa menghubungi Claude API. Periksa koneksi internet server.".to_string())?;
+
+    let status = resp.status();
+    if !status.is_success() {
+        return Err(format!(
+            "Claude API menolak permintaan (HTTP {}). Periksa ANTHROPIC_API_KEY dan ANTHROPIC_MODEL di server.",
+            status.as_u16()
+        ));
+    }
+    let value: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|_| "Jawaban Claude API tidak bisa dibaca.".to_string())?;
+    let text = value["content"]
+        .as_array()
+        .and_then(|blocks| {
+            blocks.iter().find_map(|b| {
+                if b["type"] == "text" {
+                    b["text"].as_str().map(|s| s.trim().to_string())
+                } else {
+                    None
+                }
+            })
+        })
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "Claude API tidak mengembalikan teks.".to_string())?;
+    Ok(text)
+}
