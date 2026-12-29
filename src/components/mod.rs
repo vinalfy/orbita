@@ -1,8 +1,11 @@
 pub mod app_bar;
+pub mod attention;
 pub mod avatar;
 pub mod badge;
 pub mod bottom_nav;
 pub mod bottom_sheet;
 pub mod button;
+pub mod demo_note;
 pub mod icons;
+pub mod kejadian_sheet;
 pub mod student_row;

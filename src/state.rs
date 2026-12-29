@@ -71,7 +71,6 @@ impl Theme {
 pub enum Screen {
     HariIni,
     Siswa,
-    #[allow(dead_code)] // dibuka mulai Task 7 (detail siswa)
     SiswaDetail,
     KelasSaya,
     Kasus,
@@ -100,13 +99,14 @@ impl Screen {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum BackOutcome {
     ClosedOverlay,
+    /// Sheet berisi isian: Back membuka konfirmasi buang, bukan menutup sheet.
+    AskDiscard,
     Popped,
     AtRoot,
     Exit,
 }
 
 /// Hanya BK yang boleh membaca isi catatan konseling.
-#[allow(dead_code)] // dipakai mulai Task 7 (detail siswa / kasus)
 pub fn can_read_konseling(role: Role) -> bool {
     matches!(role, Role::Bk)
 }
@@ -147,11 +147,18 @@ pub struct AppState {
     /// Riwayat layar untuk tombol Back. Layar paling atas ada di indeks terakhir.
     pub back: Signal<Vec<Screen>>,
     pub sheet_open: Signal<bool>,
+    /// Siswa yang sudah terpilih saat sheet "Catat kejadian" dibuka dari Detail Siswa.
+    pub sheet_preset_student: Signal<Option<String>>,
+    /// Sheet "Catat kejadian" berisi isian yang belum disimpan.
+    pub sheet_dirty: Signal<bool>,
+    /// Dialog konfirmasi "Buang catatan?" sedang tampil di atas sheet.
+    pub sheet_discard_open: Signal<bool>,
     pub profile_open: Signal<bool>,
     pub selected_student: Signal<Option<String>>,
     pub selected_kasus: Signal<Option<String>>,
-    #[allow(dead_code)] // dipakai mulai Task 7 (layar data)
     pub data: Signal<AppData>,
+    /// Petunjuk singkat setelah aksi berhasil (mis. kejadian tersimpan).
+    pub toast: Signal<Option<String>>,
     /// Petunjuk "Tekan sekali lagi untuk keluar" sedang tampil.
     pub exit_hint: Signal<bool>,
     last_root_back: Signal<Option<Instant>>,
@@ -165,10 +172,14 @@ impl AppState {
             screen: Signal::new(Screen::HariIni),
             back: Signal::new(Vec::new()),
             sheet_open: Signal::new(false),
+            sheet_preset_student: Signal::new(None),
+            sheet_dirty: Signal::new(false),
+            sheet_discard_open: Signal::new(false),
             profile_open: Signal::new(false),
             selected_student: Signal::new(None),
             selected_kasus: Signal::new(None),
             data: Signal::new(AppData::dummy()),
+            toast: Signal::new(None),
             exit_hint: Signal::new(false),
             last_root_back: Signal::new(None),
         }
@@ -180,17 +191,22 @@ impl AppState {
     }
 
     /// Buka layar baru (mis. dari kartu/baris) dan simpan layar sekarang ke back-stack.
-    #[allow(dead_code)] // dipakai mulai Task 7 (kartu siswa)
     pub fn navigate(&mut self, target: Screen) {
         self.reset_exit_hint();
         let current = *self.screen.read();
         if current == target {
             return;
         }
-        *self.sheet_open.write() = false;
+        self.close_sheet();
         *self.profile_open.write() = false;
         self.back.write().push(current);
         *self.screen.write() = target;
+    }
+
+    /// Pilih siswa lalu buka layar Detail Siswa (dipakai daftar "perlu perhatian" & daftar siswa).
+    pub fn open_student(&mut self, id: String) {
+        *self.selected_student.write() = Some(id);
+        self.navigate(Screen::SiswaDetail);
     }
 
     /// Pindah tab bottom nav: kalau target ada di back-stack, potong sampai sana;
@@ -201,7 +217,7 @@ impl AppState {
         if current == target {
             return;
         }
-        *self.sheet_open.write() = false;
+        self.close_sheet();
         *self.profile_open.write() = false;
         {
             let mut back = self.back.write();
@@ -220,13 +236,24 @@ impl AppState {
             *self.profile_open.write() = false;
             return BackOutcome::ClosedOverlay;
         }
+        if *self.sheet_discard_open.read() {
+            *self.sheet_discard_open.write() = false;
+            return BackOutcome::ClosedOverlay;
+        }
         if *self.sheet_open.read() {
-            *self.sheet_open.write() = false;
+            if *self.sheet_dirty.read() {
+                *self.sheet_discard_open.write() = true;
+                return BackOutcome::AskDiscard;
+            }
+            self.close_sheet();
             return BackOutcome::ClosedOverlay;
         }
 
         let prev = self.back.write().pop();
         if let Some(prev) = prev {
+            if prev != Screen::SiswaDetail {
+                *self.selected_student.write() = None;
+            }
             *self.screen.write() = prev;
             return BackOutcome::Popped;
         }
@@ -273,8 +300,9 @@ impl AppState {
         self.back.write().clear();
         *self.selected_student.write() = None;
         *self.selected_kasus.write() = None;
-        *self.sheet_open.write() = false;
+        self.close_sheet();
         *self.profile_open.write() = false;
+        *self.toast.write() = None;
         self.reset_exit_hint();
     }
 
@@ -287,20 +315,60 @@ impl AppState {
         *self.theme.write() = theme;
     }
 
+    /// Buka sheet "Catat kejadian" dari FAB (siswa belum dipilih).
     pub fn open_sheet(&mut self) {
+        self.open_sheet_with(None);
+    }
+
+    /// Buka sheet "Catat kejadian" dengan siswa yang sudah terpilih (dari Detail Siswa).
+    pub fn open_sheet_for(&mut self, student_id: String) {
+        self.open_sheet_with(Some(student_id));
+    }
+
+    fn open_sheet_with(&mut self, preset: Option<String>) {
         *self.profile_open.write() = false;
+        *self.sheet_preset_student.write() = preset;
+        *self.sheet_dirty.write() = false;
+        *self.sheet_discard_open.write() = false;
         *self.sheet_open.write() = true;
         self.reset_exit_hint();
     }
 
+    /// Tutup yang diminta pengguna (tombol X, backdrop, Batal): minta konfirmasi bila ada isian.
+    pub fn request_close_sheet(&mut self) {
+        if !*self.sheet_open.read() {
+            return;
+        }
+        if *self.sheet_dirty.read() {
+            *self.sheet_discard_open.write() = true;
+        } else {
+            self.close_sheet();
+        }
+    }
+
     pub fn open_profile(&mut self) {
-        *self.sheet_open.write() = false;
+        self.close_sheet();
         *self.profile_open.write() = true;
         self.reset_exit_hint();
     }
 
     pub fn close_sheet(&mut self) {
         *self.sheet_open.write() = false;
+        *self.sheet_preset_student.write() = None;
+        *self.sheet_dirty.write() = false;
+        *self.sheet_discard_open.write() = false;
+    }
+
+    /// Tampilkan pesan singkat (mis. "Kejadian tersimpan") lalu hilang sendiri.
+    pub fn show_toast(&mut self, message: String) {
+        *self.toast.write() = Some(message.clone());
+        let mut toast = self.toast;
+        spawn(async move {
+            tokio::time::sleep(Duration::from_millis(2600)).await;
+            if toast.read().as_deref() == Some(message.as_str()) {
+                *toast.write() = None;
+            }
+        });
     }
 
     pub fn close_profile(&mut self) {

@@ -5,12 +5,15 @@ use dioxus::prelude::*;
 
 use crate::components::app_bar::AppBar;
 use crate::components::avatar::Avatar;
-use crate::components::badge::Badge;
 use crate::components::bottom_nav::BottomNav;
 use crate::components::bottom_sheet::BottomSheet;
 use crate::components::button::Button;
 use crate::components::icons::Icon;
+use crate::components::kejadian_sheet::KejadianSheet;
+use crate::screens::hari_ini::HariIni;
 use crate::screens::role_picker::RolePicker;
+use crate::screens::siswa::SiswaList;
+use crate::screens::siswa_detail::SiswaDetail;
 use crate::screens::PlaceholderScreen;
 use crate::state::{use_app_state, AppState, Role, Screen, Theme};
 
@@ -49,7 +52,7 @@ pub fn App() -> Element {
             },
             {back_listener}
             {content}
-            ExitHint {}
+            Snackbars {}
         }
     }
 }
@@ -75,11 +78,11 @@ fn Shell(role: Role) -> Element {
     };
 
     let body = match screen {
-        Screen::HariIni => rsx! { PlaceholderScreen { body: hari_ini_body(role) } },
-        Screen::Siswa => rsx! { PlaceholderScreen { body: "Daftar dan pencarian siswa akan tampil di sini." } },
+        Screen::HariIni => rsx! { HariIni {} },
+        Screen::Siswa => rsx! { SiswaList {} },
+        Screen::SiswaDetail => rsx! { SiswaDetail {} },
         Screen::KelasSaya => rsx! { PlaceholderScreen { body: "Ringkasan kelas Anda akan tampil di sini." } },
         Screen::Kasus => rsx! { PlaceholderScreen { body: "Daftar kasus aktif akan tampil di sini." } },
-        Screen::SiswaDetail => rsx! { PlaceholderScreen { body: "Riwayat lengkap siswa akan tampil di sini." } },
         Screen::KasusDetail => rsx! { PlaceholderScreen { body: "Detail kasus dan sesi konseling akan tampil di sini." } },
     };
 
@@ -99,7 +102,6 @@ fn Shell(role: Role) -> Element {
 
             if !is_detail {
                 BottomNav { role }
-                // TODO(Task 7): FAB membuka form "Catat kejadian" yang sebenarnya.
                 button {
                     class: "fab",
                     r#type: "button",
@@ -124,25 +126,8 @@ fn Shell(role: Role) -> Element {
                 ProfileMenu { role }
             }
 
-            // TODO(Task 7): ganti isi sheet ini dengan form catat kejadian yang sebenarnya.
-            BottomSheet {
-                open: sheet_open,
-                title: "Catat kejadian",
-                on_close: move |_| st.close_sheet(),
-                footer: rsx! {
-                    Button {
-                        variant: "ghost",
-                        full_width: true,
-                        on_click: move |_| st.close_sheet(),
-                        "Tutup"
-                    }
-                },
-                div { class: "placeholder-card placeholder-card--plain",
-                    Badge { status: "neutral", "Segera hadir" }
-                    p { class: "placeholder-text",
-                        "Form catat kejadian (siswa, jenis, catatan, tindak lanjut) diisi pada tahap berikutnya."
-                    }
-                }
+            if sheet_open {
+                KejadianSheet { role }
             }
         }
     }
@@ -208,11 +193,15 @@ fn ProfileMenu(role: Role) -> Element {
 }
 
 #[component]
-fn ExitHint() -> Element {
+fn Snackbars() -> Element {
     let st = use_app_state();
-    if !*st.exit_hint.read() {
-        return rsx! {};
-    }
+    let toast = st.toast.read().clone();
+    let exit_hint = *st.exit_hint.read();
+    let message = match (toast, exit_hint) {
+        (Some(t), _) => t,
+        (None, true) => "Tekan sekali lagi untuk keluar".to_string(),
+        (None, false) => return rsx! {},
+    };
     let has_nav = st.role.read().is_some() && !st.screen.read().is_detail();
     let class = if has_nav { "snackbar" } else { "snackbar snackbar--low" };
 
@@ -221,16 +210,7 @@ fn ExitHint() -> Element {
             class: "{class}",
             role: "status",
             "aria-live": "polite",
-            "Tekan sekali lagi untuk keluar"
+            "{message}"
         }
     }
-}
-
-fn hari_ini_body(role: Role) -> String {
-    match role {
-        Role::GuruMapel => "Siswa yang perlu perhatian hari ini akan tampil di sini.",
-        Role::WaliKelas => "Siswa kelas Anda yang perlu perhatian hari ini akan tampil di sini.",
-        Role::Bk => "Siswa yang perlu perhatian dan janji konseling hari ini akan tampil di sini.",
-    }
-    .to_string()
 }

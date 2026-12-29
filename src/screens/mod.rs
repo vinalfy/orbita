@@ -1,7 +1,10 @@
 //! Layar-layar STARLORD. Untuk saat ini baru layar pembuka (pilih peran);
 //! layar lain masih placeholder jujur yang diisi pada task berikutnya.
 
+pub mod hari_ini;
 pub mod role_picker;
+pub mod siswa;
+pub mod siswa_detail;
 
 use dioxus::prelude::*;
 
