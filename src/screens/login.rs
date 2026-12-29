@@ -22,6 +22,13 @@ pub fn Login() -> Element {
     let mut pin = use_signal(String::new);
     let mut loading = use_signal(|| false);
     let mut error = use_signal(|| Option::<String>::None);
+    // Error lama tidak relevan lagi begitu pengguna mengubah isian.
+    use_effect(move || {
+        let _ = base.read();
+        let _ = username.read();
+        let _ = pin.read();
+        error.set(None);
+    });
 
     let base_now = base.read().clone();
     let user_now = username.read().clone();

@@ -110,3 +110,28 @@ Spec: `DESIGN.md`
   FAB sheet + tutup via Back, Back pop tab, double-back keluar app.
   Screenshot di `target/shots/` (terang: 01, 05, 17, 23; gelap: 02, 03, 04,
   24, 25; back/exit: 16, 18, 26).
+
+## Tahap 2 — Semua peran + Backend + AI — DONE
+Plan: `docs/plans/2026-12-29-starlord-backend-ai.md`
+
+- Server `server/` (Axum 0.8 + SQLite + Argon2): login per peran, sesi token di
+  memori, `/api/bootstrap` memfilter `konseling`/`kasus` untuk non-BK,
+  endpoint `/api/kasus*` BK saja, `/api/kasus/{id}/selesai`, `/api/ai/*`
+  memakai Claude API dari env `ANTHROPIC_API_KEY` + `ANTHROPIC_MODEL`.
+  `DEFAULT_MODEL` kosong karena ID model resmi tidak terbaca dari dokumen.
+- 9 test akses lulus (`cargo test --manifest-path server/Cargo.toml`), termasuk
+  konteks AI tanpa konseling dan pesan error tanpa kunci (503).
+- Aplikasi: `src/api.rs` (reqwest), layar Masuk (alamat server + username + PIN),
+  Kelas Saya (Wali), Kasus + Detail Kasus (BK), pratinjau pesan ortu + draf AI,
+  ringkasan AI di Detail Siswa, tandai selesai tindak lanjut/kasus, semua lewat server.
+- Temuan emulator & perbaikan: timer toast/double-back pindah ke `setTimeout`
+  webview; error login hilang saat isian berubah; gulir direset tiap pindah layar.
+- APK: `dx build --android --release --target aarch64-linux-android` lalu
+  `--target x86_64-linux-android`; disalin ke `dist/starlord-0.1.0-debug.apk`
+  (arm64-v8a + x86_64, INTERNET, cleartext hanya build lokal).
+- Diuji di emulator: login guru/wali/bk, salah PIN, server salah alamat (error
+  jelas), catat kejadian + konfirmasi buang, tandai tindak lanjut selesai, tandai
+  kasus selesai, konseling BK vs placeholder non-BK, pratinjau pesan ortu, AI tanpa
+  kunci (pesan jelas), tema gelap, keluar.
+- BELUM DIUJI: panggilan AI sungguhan (ANTHROPIC_API_KEY tidak ada di lingkungan
+  ini), HP fisik via Wi-Fi, build rilis bertanda tangan.

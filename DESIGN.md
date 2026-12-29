@@ -266,8 +266,10 @@ Tidak dipakai pada tahap ini (dicadangkan opsional, maksimal satu dan ringan).
   letak, dan gerak seperti dijelaskan di bagian Prinsip inspirasi).
 - Seluruh file dibuat di dalam `Documents/STARLORD`.
 - Navigasi **tanpa router** (enum `Screen` + back-stack); back button Android lewat JNI bridge.
-- Jaringan Android: hanya izin **INTERNET**, dan HTTP polos (cleartext) hanya untuk
-  build debug/pratinjau ke server lokal (`android/AndroidManifest.xml`).
+- Jaringan Android: manifest kustom (`android/AndroidManifest.xml`) hanya meminta izin
+  **INTERNET**. HTTP polos (cleartext) aktif agar APK debug/pratinjau bisa menghubungi
+  server lokal di laptop (`10.0.2.2` di emulator atau IP Wi-Fi). Build rilis produksi
+  wajib memakai HTTPS dan menghapus `usesCleartextTraffic`; APK di `dist/` adalah build debug.
 - Tidak ada em dash (`—`) di teks UI.
 
 ## Dependencies (dengan alasan)

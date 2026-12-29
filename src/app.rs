@@ -64,6 +64,11 @@ pub fn App() -> Element {
 fn Shell(role: Role) -> Element {
     let mut st = use_app_state();
     let screen = *st.screen.read();
+    // Tiap pindah layar, gulir kembali ke atas supaya layar baru tidak mewarisi posisi gulir layar sebelumnya.
+    use_effect(move || {
+        let _ = screen;
+        let _ = document::eval("document.querySelector('.screen-scroll')?.scrollTo(0, 0);");
+    });
     let profile_open = *st.profile_open.read();
     let sheet_open = *st.sheet_open.read();
     let pesan_open = *st.pesan_open.read();

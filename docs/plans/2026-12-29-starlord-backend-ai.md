@@ -87,8 +87,24 @@ server. `server/` adalah crate terpisah (`starlord-server`) dengan `lib.rs`
 
 ### Task 13: Verifikasi akhir
 
-- [ ] `cargo check` desktop + `--target aarch64-linux-android --no-features mobile`.
-- [ ] `cargo test --manifest-path server/Cargo.toml`.
-- [ ] Uji alur tiap peran di emulator (login, layar, aksi, error).
-- [ ] Build APK aarch64 (`dx build --android --release` / `cargo apk` setara).
-- [ ] Laporan akhir: cara menjalankan server, lokasi APK, screenshot, BELUM DIUJI.
+- [x] `cargo check` desktop + `--target aarch64-linux-android --no-features mobile`.
+- [x] `cargo test --manifest-path server/Cargo.toml` (9 passed).
+- [x] Uji alur tiap peran di emulator (login, layar, aksi, error).
+- [x] Build APK arm64 (`dx build --android --release --target aarch64-linux-android` lalu
+  `--target x86_64-linux-android`; hasil `dist/starlord-0.1.0-debug.apk`, berisi
+  `lib/arm64-v8a/libmain.so` + `lib/x86_64/libmain.so`).
+- [x] Laporan akhir: cara menjalankan server, lokasi APK, screenshot, BELUM DIUJI.
+
+### Catatan temuan saat uji emulator
+
+- Timer `tokio::time::sleep` tidak berjalan di runtime Android sehingga toast
+  "Kejadian tersimpan" tidak hilang dan petunjuk double-back tidak reset; diganti
+  `sleep_ms` berbasis `setTimeout` webview (`src/state.rs`).
+- Error login tidak hilang saat isian diubah; ditambah `use_effect` yang
+  mengosongkan error saat alamat/username/PIN berubah.
+- Posisi gulir layar lama terbawa ke layar baru; `Shell` kini menggulir
+  `.screen-scroll` ke atas tiap pindah layar.
+- `dx build --release` tanpa `--target` hanya membangun ABI perangkat/emulator yang
+  terhubung (x86_64); arm64 dibangun terpisah lalu APK digabung oleh Gradle.
+- Manifest kustom (`android/AndroidManifest.xml`) memakai `usesCleartextTraffic`
+  untuk server lokal; build rilis produksi wajib HTTPS.
