@@ -1,5 +1,7 @@
 use dioxus::prelude::*;
 
+mod model;
+
 static MAIN_CSS: Asset = asset!("/assets/main.css");
 
 fn main() {
