@@ -23,8 +23,15 @@ serta aturan otorisasi dan privasi.
 | `VIKEY_MODEL` | kosong (tanpa default) | ID model Vikey. Bila kosong, Tanya Orbit nonaktif (503) |
 | `VIKEY_BASE_URL` | `https://api.vikey.ai/v1` | Base URL Vikey (dipakai juga untuk mock saat test) |
 
-`VIKEY_API_KEY` dan `VIKEY_MODEL` wajib keduanya terisi agar Tanya Orbit aktif. Saran
-Orbit, deskripsi/nilai template, dan fitur lain tetap berjalan deterministik tanpa AI.
+`VIKEY_API_KEY` dan `VIKEY_MODEL` wajib keduanya terisi agar Tanya Orbit dan Orbit
+Agent aktif. Saran Orbit, deskripsi/nilai template, dan fitur lain tetap berjalan
+deterministik tanpa AI.
+
+Batas lajuan endpoint AI (in-memory per server, jendela 60 detik): Tanya Orbit 20
+permintaan/akun dan 60/IP; Orbit Agent 10 permintaan/akun dan 30/IP. Melampaui batas
+membalas 429 dengan header `Retry-After`. Perintah agen maksimal 1000 karakter, rencana
+maksimal 8 langkah, iterasi tool-calling maksimal 6, timeout Vikey 30 detik, dan
+`max_tokens` 800.
 
 ## Autentikasi & sesi
 
@@ -55,7 +62,9 @@ Orbit, deskripsi/nilai template, dan fitur lain tetap berjalan deterministik tan
 | 403 | Peran tidak berwenang, data di luar cakupan, atau wajib ganti PIN |
 | 404 | Data/endpoint tidak ditemukan |
 | 405 | Metode HTTP tidak didukung |
+| 409 | Langkah agen sudah diputuskan (approval ulang/edit/tolak) |
 | 423 | Akun terkunci sementara |
+| 429 | Melewati batas laju AI/agen (`Retry-After`) |
 | 500 | Kesalahan internal database |
 | 502 | Panggilan ke Vikey gagal (HTTP/network) tanpa membocorkan kunci |
 | 503 | Fitur belum dikonfigurasi (AI tanpa env lengkap, atau endpoint admin tanpa token) |
@@ -242,6 +251,104 @@ Perilaku:
 - `student_id` tidak mengirim nama siswa ke prompt; hanya konteks akademik/kehadiran
   yang sesuai cakupan peran.
 
+### Orbit Agent (agen tool-calling + persetujuan)
+
+| Method | Path | Akses | Body | Respons |
+|--------|------|-------|------|---------|
+| POST | `/api/orbit/agent` | token aktif | `{ "perintah": "..." }` | `AgentResponse` |
+| GET | `/api/orbit/agent/{run_id}` | pemilik run | - | `AgentResponse` |
+| POST | `/api/orbit/agent/{run_id}/langkah/{step_id}/setujui` | pemilik run | - | `AgentResponse` |
+| POST | `/api/orbit/agent/{run_id}/langkah/{step_id}/edit` | pemilik run | `{ "argumen": {...}, "alasan"?: "..." }` | `AgentResponse` |
+| POST | `/api/orbit/agent/{run_id}/langkah/{step_id}/tolak` | pemilik run | `{ "alasan": "..." }` (wajib) | `AgentResponse` |
+
+Semua endpoint agen wajib Bearer token sesi aktif, terkena rate limit agen, dan
+membalas 503 bila `VIKEY_API_KEY`/`VIKEY_MODEL` kosong. Run milik akun lain ditolak
+403; run/langkah yang tidak ada 404.
+
+`AgentResponse`:
+
+```json
+{
+  "run_id": "run1",
+  "status": "MenungguPersetujuan",
+  "ringkasan": "...",
+  "langkah": [
+    {
+      "id": "stp1",
+      "urutan": 1,
+      "nama_tool": "buat_rencana_pendampingan",
+      "argumen": { "student_id": "s1", "judul": "...", "deskripsi": "..." },
+      "jenis": "Tulis",
+      "butuh_persetujuan": true,
+      "status": "MenungguPersetujuan",
+      "hasil": null
+    }
+  ],
+  "persetujuan": [
+    {
+      "id": "prs1",
+      "langkah_id": "stp1",
+      "keputusan": "Setujui",
+      "alasan": "",
+      "argumen": null,
+      "oleh_user_id": "siti",
+      "waktu": "29/12/2026 08:00"
+    }
+  ]
+}
+```
+
+Status run: `Berjalan`, `MenungguPersetujuan`, `Selesai`, `Ditolak`, `Gagal`. Status
+langkah: `Menunggu`, `MenungguPersetujuan`, `Disetujui`, `Ditolak`, `Selesai`, `Gagal`.
+`butuh_persetujuan` bernilai `true` untuk semua langkah tulis. `hasil` berisi data JSON
+langkah yang sudah dieksekusi atau `null`.
+
+Alur & aturan:
+- Planner memanggil Vikey format OpenAI-compatible dengan `tools` (maksimal 6 iterasi);
+  bila Vikey menolak `tools` (400/422 yang menyebut tools/function) atau model tidak
+  mengembalikan `tool_calls`, server mengulang sekali dengan JSON terstruktur
+  `{ "langkah": [{ "tool", "argumen" }] }`.
+- Tool tak dikenal atau argumen salah tipe skema membuat run `Gagal` tanpa eksekusi.
+  Rencana lebih dari 8 langkah ditolak 400 `"Perintah terlalu kompleks."`.
+- Langkah `Baca` dijalankan otomatis dan hasilnya disimpan di `hasil_json`. Begitu
+  menemui langkah `Tulis`, executor berhenti: langkah itu `MenungguPersetujuan`, run
+  `MenungguPersetujuan`, langkah berikutnya `Menunggu`, dan tabel aplikasi belum berubah.
+- `setujui` mengeksekusi langkah tulis dalam satu transaksi SQLite bersama status,
+  audit, dan `agent_persetujuan`, lalu melanjutkan langkah berikutnya sampai gate tulis
+  berikutnya atau run `Selesai`. Keputusan berulang atau pada langkah yang sudah
+  diputuskan membalas 409 `"Langkah sudah diputuskan."` tanpa eksekusi ulang.
+- `edit` memvalidasi ulang argumen hasil edit terhadap skema tool dan peran, menyimpan
+  keputusan `Edit` beserta `alasan` opsional dan argumen baru, lalu mengeksekusi dengan
+  transaksi dan idempotensi yang sama.
+- `tolak` wajib `alasan` (kosong 400); langkah menjadi `Ditolak`, run `Ditolak`, langkah
+  tersisa tidak dijalankan, dan tidak ada data aplikasi yang berubah.
+- Kegagalan aturan bisnis/DB saat eksekusi di-rollback, langkah dan run menjadi `Gagal`,
+  dan pesan error internal diganti pesan generik yang aman.
+- Privasi: nama siswa diganti alias `S1..Sn` di seluruh prompt dan hasil tool yang
+  dikirim ke Vikey; argumen model dipetakan balik ke `student_id` asli sebelum otorisasi.
+  Data konseling tidak pernah masuk prompt atau tool baca. Jawaban akhir guru boleh
+  memuat nama asli.
+- Setiap eksekusi (baca, tulis, dan penolakan) dicatat di `audit_log` dengan aktor asli
+  dan `run_id`/`langkah_id` di detail.
+
+Tool registry:
+
+| Tool | Jenis | Peran | Keterangan |
+|------|-------|-------|------------|
+| `cari_siswa` | Baca | semua | Cari siswa dalam cakupan (`kata_kunci`) |
+| `ringkasan_siswa` | Baca | semua | Profil, kehadiran, nilai, status Orbit, rencana |
+| `rekap_absensi` | Baca | semua | Rekap kehadiran siswa |
+| `nilai_siswa` | Baca | semua | Nilai yang boleh diakses (`student_id`, `mapel?`) |
+| `status_orbit` | Baca | semua | Status Orbit, Alpa 14 hari, penurunan nilai |
+| `daftar_rencana` | Baca | semua | Rencana dalam cakupan (`student_id?`) |
+| `daftar_rujukan` | Baca | semua | Rujukan BK dalam cakupan (`student_id?`) |
+| `buat_rencana_pendampingan` | Tulis | semua | Cakupan siswa sesuai peran (`student_id`, `judul`, `deskripsi`) |
+| `kirim_rujukan_bk` | Tulis | GuruMapel, WaliKelas | Pengampu/wali siswa (`student_id`, `alasan`, `catatan?`) |
+| `usul_koreksi_nilai` | Tulis | GuruMapel | Hanya pengampu mapel (`student_id`, `mapel`, `tugas/uts/uas`, `alasan`) |
+| `usul_koreksi_absensi` | Tulis | GuruMapel, Bk | Hanya guru pemilik jadwal; sesi sudah berlangsung (`jadwal_id`, `student_id`, `status`, `alasan`) |
+| `usul_catatan_konseling` | Tulis | Bk | Menambah catatan konseling; isi tidak dikirim balik ke model (`student_id`, `topik`, `isi`) |
+| `buat_permintaan_koreksi` | Tulis (nonaktif) | semua | Membalas 400 `"Tool belum tersedia."` |
+
 ### Ruang BK & konseling
 
 | Method | Path | Akses | Body | Respons |
@@ -317,7 +424,9 @@ Akun contoh:
 
 ## Reset skema database
 
-`SCHEMA_VERSION = 1`. Saat membuka database, server memeriksa `PRAGMA user_version`.
+`SCHEMA_VERSION = 2`. Tabel agen: `agent_run`, `agent_langkah` (indeks
+`idx_agent_langkah_run (run_id, urutan)`), `agent_persetujuan`, dan indeks
+`idx_agent_run_user (user_id, dibuat_pada_unix)`. Saat membuka database, server memeriksa `PRAGMA user_version`.
 Bila berbeda (mis. `server/starlord.db` lama dari STARLORD), semua tabel lama dihapus,
 skema Orbita dibuat ulang, lalu data seed diisi ulang. File database tidak perlu dihapus
 manual.
@@ -340,4 +449,6 @@ database lama, seed & status Orbit, cakupan peran jadwal/nilai/rapor, sesi/absen
 koreksi, isolasi konseling & Ruang BK, Tanya Orbit dengan mock Vikey (anonimisasi nama,
 tanpa konseling, restore nama, 503 tanpa env, 502 tanpa bocor kunci), siklus Orbit Agent
 (setujui/edit/tolak, rencana/rujukan, dedupe, evaluasi 2 minggu, penjaga kelengkapan),
-serta endpoint lama/error JSON.
+serta endpoint lama/error JSON. Tahap E menambah suite `orbit_agent_ai.rs` untuk agent
+tool-calling, approval gate, otorisasi peran, alias siswa, isolasi konseling, error
+Vikey, fallback JSON, dan rate limit.

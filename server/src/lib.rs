@@ -8,15 +8,18 @@
 //!   saran disetujui atau disetujui dengan edit oleh guru yang dituju.
 
 pub mod agent;
+pub mod agent_ai;
 pub mod ai;
 pub mod auth;
 pub mod clock;
 pub mod db;
 mod handlers_akademik;
+mod handlers_agent;
 mod handlers_auth;
 mod handlers_orbit;
 pub mod limit;
 pub mod model;
+pub mod service;
 mod store;
 
 use std::sync::{Arc, Mutex};
@@ -207,6 +210,20 @@ pub fn router(state: Arc<AppState>) -> Router {
             post(handlers_orbit::tolak_saran),
         )
         .route("/api/orbit/tanya", post(handlers_orbit::tanya_orbit))
+        .route("/api/orbit/agent", post(handlers_agent::mulai))
+        .route("/api/orbit/agent/{run_id}", get(handlers_agent::status))
+        .route(
+            "/api/orbit/agent/{run_id}/langkah/{step_id}/setujui",
+            post(handlers_agent::setujui),
+        )
+        .route(
+            "/api/orbit/agent/{run_id}/langkah/{step_id}/edit",
+            post(handlers_agent::edit),
+        )
+        .route(
+            "/api/orbit/agent/{run_id}/langkah/{step_id}/tolak",
+            post(handlers_agent::tolak),
+        )
         .route("/api/ruang-bk", get(handlers_orbit::ruang_bk))
         .route(
             "/api/rencana-pendampingan/{id}/selesai",

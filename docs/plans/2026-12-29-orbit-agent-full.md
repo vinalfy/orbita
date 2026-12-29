@@ -57,16 +57,16 @@ rahasia di dashboard hosting.
 **Files:** `server/src/db.rs`, `ai.rs`, `service.rs` (baru), `agent_ai.rs` (baru),
 `agent.rs` (dibiarkan), `handlers_orbit.rs`, `handlers_agent.rs` (baru),
 `lib.rs`, `model.rs`, `store.rs`, `docs/backend-api.md`, `server/README.md`.
-- [ ] B1: `SCHEMA_VERSION = 2`; tabel `agent_run`, `agent_langkah`,
+- [x] B1: `SCHEMA_VERSION = 2`; tabel `agent_run`, `agent_langkah`,
       `agent_persetujuan` + index; reset otomatis tetap.
-- [ ] B2: `ai.rs` tool calling OpenAI-compatible, alias `S1..Sn`, fallback JSON
+- [x] B2: `ai.rs` tool calling OpenAI-compatible, alias `S1..Sn`, fallback JSON
       terstruktur, maks 6 iterasi, max_tokens 800, temperature rendah, timeout 30 dtk.
-- [ ] B3: `service.rs` logika bersama: Actor, tool baca/tulis, otorisasi cakupan,
+- [x] B3: `service.rs` logika bersama: Actor, tool baca/tulis, otorisasi cakupan,
       audit; `buat_permintaan_koreksi` nonaktif 400.
-- [ ] B4: `agent_ai.rs` planner/registry/executor/approval gate + endpoint
+- [x] B4: `agent_ai.rs` planner/registry/executor/approval gate + endpoint
       `POST/GET /api/orbit/agent*` dan setujui/edit/tolak; 409 keputusan ulang.
-- [ ] Endpoint lama tidak berubah; `/api/orbit/tanya` tetap read-only.
-- [ ] Docs backend & README diperbarui; commit tahap B.
+- [x] Endpoint lama tidak berubah; `/api/orbit/tanya` tetap read-only.
+- [x] Docs backend & README diperbarui; commit tahap B.
 
 ## Tahap E - Test & CI
 **Files:** `server/tests/orbit_agent_ai.rs` (baru), `server/tests/common/mod.rs`,

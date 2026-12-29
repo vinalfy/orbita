@@ -26,9 +26,11 @@ $env:VIKEY_MODEL = "<id-model-dari-/v1/models>"
 cargo run --manifest-path server\Cargo.toml
 ```
 
-Bila `VIKEY_API_KEY` atau `VIKEY_MODEL` kosong, fitur AI nonaktif saat mulai dan
-`POST /api/orbit/tanya` membalas 503 dengan pesan jelas. Saran Orbit, absensi, nilai,
-rapor, dan deskripsi template tetap berjalan deterministik tanpa AI.
+Contoh env tanpa nilai rahasia tersedia di `server/.env.example`. Bila
+`VIKEY_API_KEY` atau `VIKEY_MODEL` kosong, fitur AI nonaktif saat mulai dan
+`POST /api/orbit/tanya` serta semua endpoint `/api/orbit/agent*` membalas 503 dengan
+pesan jelas. Saran Orbit, absensi, nilai, rapor, dan deskripsi template tetap berjalan
+deterministik tanpa AI.
 
 ## Env
 
@@ -75,6 +77,14 @@ $env:VIKEY_MODEL = "provider/nama"
   sanksi, atau membuka konseling, dan tidak mengirim apa pun otomatis.
 - Orbit Agent hanya menyusun saran; rencana pendampingan dan rujukan BK baru dibuat
   setelah guru menerima saran (`setujui`/`edit`). `tolak` wajib alasan.
+- Orbit Agent tool-calling (`/api/orbit/agent*`) memakai alias siswa `S1..Sn` untuk
+  Vikey, tidak pernah mengirim data konseling, dan menggerbangi semua langkah tulis di
+  balik persetujuan pemilik run. Approval/edit/tolak idempoten (409 bila sudah
+  diputuskan); eksekusi tulis memakai satu transaksi SQLite dan tercatat di audit log.
+  Rate limit: Tanya Orbit 20/akun dan 60/IP per menit; Orbit Agent 10/akun dan 30/IP per
+  menit. Perintah maksimal 1000 karakter dan rencana maksimal 8 langkah.
+- Env AI tambahan: `VIKEY_API_KEY`, `VIKEY_MODEL`, opsional `VIKEY_BASE_URL`. Kegagalan
+  Vikey menjadi 502 generik tanpa kunci.
 - `ORBITA_ADMIN_TOKEN` untuk reset PIN (mencabut sesi akun & mewajibkan ganti PIN) dan
   demo clock.
 
@@ -120,6 +130,8 @@ atau `{ "offset_secs": 3600 }`.
 | GET | `/api/saran-orbit` | token aktif (difilter penerima) |
 | POST | `/api/saran-orbit/{id}/setujui`, `/edit`, `/tolak` | penerima saran |
 | POST | `/api/orbit/tanya` | token aktif (503 tanpa env AI) |
+| POST/GET | `/api/orbit/agent`, `/api/orbit/agent/{run_id}` | token aktif; status hanya pemilik run (503 tanpa env AI) |
+| POST | `/api/orbit/agent/{run_id}/langkah/{step_id}/setujui`, `/edit`, `/tolak` | pemilik run (503 tanpa env AI) |
 | GET | `/api/ruang-bk` | hanya `Bk` |
 | POST | `/api/rencana-pendampingan/{id}/selesai` | sesuai cakupan siswa |
 | POST | `/api/bk/konseling` | hanya `Bk` |

@@ -10,7 +10,7 @@ use crate::model::AI_LABEL;
 
 /// Naikkan angka ini bila skema berubah. Database lama dengan versi berbeda akan
 /// dihapus tabelnya lalu dibuat ulang dan di-seed ulang (tidak error karena tabel lama).
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
 
 pub fn hash_pin(pin: &str) -> String {
     let salt = SaltString::generate(&mut OsRng);
@@ -202,6 +202,41 @@ fn schema_sql() -> &'static str {
         detail TEXT NOT NULL DEFAULT '',
         bk_only INTEGER NOT NULL DEFAULT 0
     );
+    CREATE TABLE IF NOT EXISTS agent_run (
+        id TEXT PRIMARY KEY,
+        perintah TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        status TEXT NOT NULL,
+        ringkasan TEXT NOT NULL DEFAULT '',
+        dibuat_pada_unix INTEGER NOT NULL,
+        selesai_pada_unix INTEGER
+    );
+    CREATE TABLE IF NOT EXISTS agent_langkah (
+        id TEXT PRIMARY KEY,
+        run_id TEXT NOT NULL REFERENCES agent_run(id),
+        urutan INTEGER NOT NULL,
+        nama_tool TEXT NOT NULL,
+        argumen_json TEXT NOT NULL,
+        jenis TEXT NOT NULL,
+        status TEXT NOT NULL,
+        hasil_json TEXT,
+        butuh_persetujuan INTEGER NOT NULL DEFAULT 0,
+        dibuat_pada_unix INTEGER NOT NULL,
+        diperbarui_pada_unix INTEGER NOT NULL,
+        UNIQUE (run_id, urutan)
+    );
+    CREATE TABLE IF NOT EXISTS agent_persetujuan (
+        id TEXT PRIMARY KEY,
+        run_id TEXT NOT NULL,
+        langkah_id TEXT NOT NULL REFERENCES agent_langkah(id),
+        keputusan TEXT NOT NULL,
+        alasan TEXT,
+        argumen_json TEXT,
+        oleh_user_id TEXT NOT NULL,
+        waktu_unix INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_agent_langkah_run ON agent_langkah(run_id, urutan);
+    CREATE INDEX IF NOT EXISTS idx_agent_run_user ON agent_run(user_id, dibuat_pada_unix);
     CREATE INDEX IF NOT EXISTS idx_absensi_siswa ON absensi_sesi(student_id, tanggal_iso);
     CREATE INDEX IF NOT EXISTS idx_nilai_riwayat ON nilai_riwayat(student_id, mapel, id);
     CREATE INDEX IF NOT EXISTS idx_saran_status ON saran_orbit(status, dibuat_pada_unix);
