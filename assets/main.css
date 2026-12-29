@@ -1,15 +1,131 @@
-*, *::before, *::after {
-    box-sizing: border-box;
+/* ============================================================
+   STARLORD — design tokens & base styles
+   Tema terang (default) dan gelap via [data-theme="dark"]
+   ============================================================ */
+
+:root {
+  /* --- font & easing --- */
+  --font: "Segoe UI", system-ui, -apple-system, sans-serif;
+  --ease: cubic-bezier(0.2, 0, 0, 1);
+  --speed: 140ms;
+
+  /* --- radius & focus --- */
+  --radius: 10px;
+  --radius-lg: 12px;
+}
+
+/* ============ TEMA TERANG (default) ============ */
+.app {
+  --bg: #f6f7fb;
+  --surface: #ffffff;
+  --surface-2: #eeeef6;
+  --border: #d9dce8;
+  --text: #1a1d29;
+  --text-muted: #4a5063;
+  --accent: #4451c9;
+  --accent-hover: #3a46ae;
+  --accent-contrast: #ffffff;
+  --focus-ring: #4451c9;
+
+  /* status — teks + tint background */
+  --danger: #b3261e;
+  --danger-tint: #fbeae9;
+  --warning: #8a5b00;
+  --warning-tint: #fcf1dc;
+  --success: #1e6e40;
+  --success-tint: #e7f3ec;
+  --info: #4451c9;
+  --info-tint: #e9ecfb;
+  --neutral: #4a5063;
+  --neutral-tint: #eceff4;
+
+  background: var(--bg);
+  color: var(--text);
+}
+
+/* ============ TEMA GELAP ============ */
+.app[data-theme="dark"] {
+  --bg: #101217;
+  --surface: #1a1e27;
+  --surface-2: #232837;
+  --border: #2c3242;
+  --text: #e9ebf4;
+  --text-muted: #a7adc2;
+  --accent: #7b8cff;
+  --accent-hover: #97a5ff;
+  --accent-contrast: #1a1d29;
+  --focus-ring: #7b8cff;
+
+  --danger: #ffb4ab;
+  --danger-tint: #3b2321;
+  --warning: #ffc768;
+  --warning-tint: #3b2f1b;
+  --success: #66d19e;
+  --success-tint: #1d3427;
+  --info: #7b8cff;
+  --info-tint: #232a40;
+  --neutral: #a7adc2;
+  --neutral-tint: #262b38;
+}
+
+/* ============ RESET ============ */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
 }
 
 html,
 body {
-    margin: 0;
-    padding: 0;
+  margin: 0;
+  padding: 0;
+  height: 100%;
 }
 
 body {
-    font-family: "Segoe UI", system-ui, sans-serif;
-    background: #f6f7fb;
-    color: #1a1d29;
+  font-family: var(--font);
+  font-size: 14px;
+  line-height: 1.5;
+  background: var(--bg);
+  color: var(--text);
+  -webkit-font-smoothing: antialiased;
+}
+
+button {
+  font-family: inherit;
+}
+
+/* ============ TIPOGRAFI ============ */
+h1,
+h2,
+h3,
+h4 {
+  margin: 0;
+  line-height: 1.3;
+  font-weight: 600;
+}
+
+.num {
+  font-variant-numeric: tabular-nums;
+}
+
+.text-muted {
+  color: var(--text-muted);
+}
+
+/* ============ FOKUS ============ */
+:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+/* ============ REDUCED MOTION ============ */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+  }
 }
