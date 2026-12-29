@@ -153,3 +153,18 @@ Plan: `docs/plans/2026-12-29-starlord-backend-ai.md`
 - Server hanya membaca `VIKEY_API_KEY` dari env; pembacaan key dari `opencode.json` dihapus. Bila kosong, AI nonaktif dan endpoint AI membalas 503 dengan pesan jelas.
 - `DEFAULT_MODEL` dikosongkan; `VIKEY_MODEL` wajib diisi, tidak ada model default.
 - Test: 14 lulus (test `model_default_kosong_dan_wajib_diisi`). README dan DESIGN diperbarui. Tidak ada request ke Vikey; server dihentikan.
+
+## Plan 2026-12-29-orbit-agent-full - IN PROGRESS
+Plan: `docs/plans/2026-12-29-orbit-agent-full.md`
+Spec: `docs/prompts/2026-12-29-orbit-agent-prompt.md`
+Branch: `feat/orbit-agent-hosting` (dibuat dari `master`; WIP `b8235a3`).
+
+### Tahap A - Keamanan key & repo - DONE
+- `.gitignore` ditambah `.env`, `.env.*`, pengecualian `.env.example` dan `server/.env.example`, `*.key`, `*.pem`, `*.p12`, `server/*.db-*`; `docs/prompts/` diabaikan.
+- `server/.env.example` dibuat hanya placeholder (tanpa nilai key).
+- Ruling: `docs/prompts/2026-12-29-orbit-agent-prompt.md` dikeluarkan dari commit WIP (tetap ada di disk, di-ignore) dan WIP di-amend — karena file spec memuat literal `VIKEY_API_KEY=` sehingga audit riwayat `git log -S 'VIKEY_API_KEY='` tidak bersih; tidak ada nilai key yang terlibat. Biaya bila salah: prompt lokal tidak ikut repo.
+- Ruling: `git log -S 'VIKEY_API_KEY='` setelah `.env.example` di-commit akan mencocokkan placeholder kosong di file contoh; audit sebelum commit bersih, dan pemeriksaan akhir memastikan tidak ada nilai key nyata. Biaya bila salah: false positive di audit otomatis.
+- `server/src/limit.rs`: limiter sliding/fixed window 60 dtk per bucket akun+IP, pembersihan berkala, `ClientIp` dari `ConnectInfo<SocketAddr>` (fallback akun di test `oneshot`), konstanta batas di satu tempat (tanya 20/60, agen 10/30, perintah 1000, langkah 8, iterasi tool 6, max_tokens 800, timeout 30 dtk).
+- `ApiError` dapat `retry_after`; 429 + header `Retry-After`; `handler tanya_orbit` mengecek limiter; `main.rs` memakai `into_make_service_with_connect_info::<SocketAddr>()`.
+- Test: 22 lulus (4 unit termasuk limiter/validasi perintah, 11 access termasuk rate limit tanya 429+Retry-After, 7 ai_agent). `cargo check server` dan `cargo check` root hijau.
+- Audit: `git check-ignore` semua file sensitif ter-ignore, `.env.example` tidak; tidak ada file secret lokal; riwayat git tidak memuat path sensitif; tidak ada `VIKEY|api.vikey.ai|env!|option_env!` di klien atau `env!`/`option_env!` di server.

@@ -420,9 +420,16 @@ fn prepare_tanya_prompt(
 pub(crate) async fn tanya_orbit(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
+    crate::limit::ClientIp(ip): crate::limit::ClientIp,
     body: Result<Json<TanyaReq>, JsonRejection>,
 ) -> ApiResult<Json<TanyaRes>> {
     let (_, session) = store::require_active(&state, &headers)?;
+    if let Err(retry) = state.limiter.cek_tanya(&session, ip) {
+        return Err(ApiError::too_many_requests(
+            "Terlalu banyak permintaan. Coba lagi nanti.",
+            retry,
+        ));
+    }
     let body = store::json_body(body)?;
     let pertanyaan = body.pertanyaan.trim().to_string();
     if pertanyaan.is_empty() {

@@ -62,10 +62,45 @@ pub async fn send_raw_json(
 }
 
 async fn send_request(app: &Router, req: Request<Body>) -> (StatusCode, String) {
+    let (status, _headers, body) = send_full_request(app, req).await;
+    (status, body)
+}
+
+/// Seperti `send`, tetapi juga mengembalikan header respons (untuk Retry-After).
+pub async fn send_with_headers(
+    app: &Router,
+    method: Method,
+    uri: &str,
+    token: Option<&str>,
+    body: Option<Value>,
+) -> (StatusCode, axum::http::HeaderMap, String) {
+    let mut builder = Request::builder().method(method).uri(uri);
+    if let Some(t) = token {
+        builder = builder.header(header::AUTHORIZATION, format!("Bearer {t}"));
+    }
+    let req = match body {
+        Some(v) => builder
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(v.to_string()))
+            .unwrap(),
+        None => builder.body(Body::empty()).unwrap(),
+    };
+    send_full_request(app, req).await
+}
+
+async fn send_full_request(
+    app: &Router,
+    req: Request<Body>,
+) -> (StatusCode, axum::http::HeaderMap, String) {
     let resp = app.clone().oneshot(req).await.unwrap();
     let status = resp.status();
+    let headers = resp.headers().clone();
     let bytes = resp.into_body().collect().await.unwrap().to_bytes();
-    (status, String::from_utf8_lossy(&bytes).to_string())
+    (
+        status,
+        headers,
+        String::from_utf8_lossy(&bytes).to_string(),
+    )
 }
 
 pub async fn login_value(app: &Router, username: &str, pin: &str) -> Value {

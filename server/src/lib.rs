@@ -15,6 +15,7 @@ pub mod db;
 mod handlers_akademik;
 mod handlers_auth;
 mod handlers_orbit;
+pub mod limit;
 pub mod model;
 mod store;
 
@@ -41,6 +42,8 @@ pub struct AppState {
     pub clock: DemoClock,
     /// Token admin untuk reset PIN dan demo clock. Tidak pernah dicetak/dikembalikan.
     pub admin_token: Option<String>,
+    /// Rate limit in-memory untuk endpoint AI/agen (akun + IP klien).
+    pub limiter: limit::RateLimiter,
 }
 
 impl AppState {
@@ -74,6 +77,7 @@ impl AppState {
             ai_base_url,
             clock: DemoClock::new(clock_offset_secs),
             admin_token,
+            limiter: limit::RateLimiter::new(),
         })
     }
 }
@@ -81,68 +85,68 @@ impl AppState {
 pub struct ApiError {
     pub status: StatusCode,
     pub message: String,
+    pub retry_after: Option<u64>,
 }
 
 impl ApiError {
-    pub fn bad_request(msg: impl Into<String>) -> Self {
+    fn new(status: StatusCode, message: impl Into<String>) -> Self {
         Self {
-            status: StatusCode::BAD_REQUEST,
-            message: msg.into(),
+            status,
+            message: message.into(),
+            retry_after: None,
         }
+    }
+    pub fn bad_request(msg: impl Into<String>) -> Self {
+        Self::new(StatusCode::BAD_REQUEST, msg)
     }
     pub fn unauthorized() -> Self {
-        Self {
-            status: StatusCode::UNAUTHORIZED,
-            message: "Sesi tidak valid. Silakan masuk lagi.".into(),
-        }
+        Self::new(
+            StatusCode::UNAUTHORIZED,
+            "Sesi tidak valid. Silakan masuk lagi.",
+        )
     }
     pub fn unauthorized_msg(msg: impl Into<String>) -> Self {
-        Self {
-            status: StatusCode::UNAUTHORIZED,
-            message: msg.into(),
-        }
+        Self::new(StatusCode::UNAUTHORIZED, msg)
     }
     pub fn forbidden(msg: impl Into<String>) -> Self {
-        Self {
-            status: StatusCode::FORBIDDEN,
-            message: msg.into(),
-        }
+        Self::new(StatusCode::FORBIDDEN, msg)
     }
     pub fn not_found(msg: impl Into<String>) -> Self {
-        Self {
-            status: StatusCode::NOT_FOUND,
-            message: msg.into(),
-        }
+        Self::new(StatusCode::NOT_FOUND, msg)
     }
     pub fn locked(msg: impl Into<String>) -> Self {
+        Self::new(StatusCode::LOCKED, msg)
+    }
+    pub fn conflict(msg: impl Into<String>) -> Self {
+        Self::new(StatusCode::CONFLICT, msg)
+    }
+    pub fn too_many_requests(msg: impl Into<String>, retry_after: u64) -> Self {
         Self {
-            status: StatusCode::LOCKED,
+            status: StatusCode::TOO_MANY_REQUESTS,
             message: msg.into(),
+            retry_after: Some(retry_after),
         }
     }
     pub fn service_unavailable(msg: impl Into<String>) -> Self {
-        Self {
-            status: StatusCode::SERVICE_UNAVAILABLE,
-            message: msg.into(),
-        }
+        Self::new(StatusCode::SERVICE_UNAVAILABLE, msg)
     }
     pub fn bad_gateway(msg: impl Into<String>) -> Self {
-        Self {
-            status: StatusCode::BAD_GATEWAY,
-            message: msg.into(),
-        }
+        Self::new(StatusCode::BAD_GATEWAY, msg)
     }
     pub fn internal(msg: impl Into<String>) -> Self {
-        Self {
-            status: StatusCode::INTERNAL_SERVER_ERROR,
-            message: msg.into(),
-        }
+        Self::new(StatusCode::INTERNAL_SERVER_ERROR, msg)
     }
 }
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        (self.status, Json(json!({ "error": self.message }))).into_response()
+        let mut resp = (self.status, Json(json!({ "error": self.message }))).into_response();
+        if let Some(retry_after) = self.retry_after {
+            if let Ok(value) = axum::http::HeaderValue::from_str(&retry_after.to_string()) {
+                resp.headers_mut().insert(axum::http::header::RETRY_AFTER, value);
+            }
+        }
+        resp
     }
 }
 
@@ -230,10 +234,10 @@ async fn health() -> Json<Value> {
 }
 
 async fn method_not_allowed() -> ApiError {
-    ApiError {
-        status: StatusCode::METHOD_NOT_ALLOWED,
-        message: "Metode HTTP tidak didukung untuk endpoint ini.".into(),
-    }
+    ApiError::new(
+        StatusCode::METHOD_NOT_ALLOWED,
+        "Metode HTTP tidak didukung untuk endpoint ini.",
+    )
 }
 
 async fn route_not_found() -> ApiError {

@@ -1,6 +1,14 @@
 /target
 /server/target
 /server/*.db
-
-
 /dist
+.env
+.env.*
+!.env.example
+!server/.env.example
+*.key
+*.pem
+*.p12
+server/*.db
+server/*.db-*
+docs/prompts/

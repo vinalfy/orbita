@@ -9,7 +9,10 @@ use axum::http::{Method, StatusCode};
 use rusqlite::Connection;
 use serde_json::{json, Value};
 
-use common::{app_with, assert_no_counseling, json, login, login_settled, login_value, send, send_raw_json};
+use common::{
+    app_with, assert_no_counseling, json, login, login_settled, login_value, send, send_raw_json,
+    send_with_headers,
+};
 use starlord_server::{ai, db, open_database, test_state, AppState};
 
 #[tokio::test]
@@ -898,4 +901,54 @@ fn database_lama_dengan_versi_berbeda_direset_dan_diseed() {
     let _ = std::fs::remove_file(&path);
     let _ = std::fs::remove_file(format!("{path_s}-wal"));
     let _ = std::fs::remove_file(format!("{path_s}-shm"));
+}
+
+#[tokio::test]
+async fn rate_limit_tanya_mengembalikan_429_dengan_retry_after() {
+    let state = test_state();
+    let app = app_with(state);
+    let token = login(&app, "siti", "111111").await;
+    let body = json!({ "pertanyaan": "Siapa yang perlu perhatian?" });
+
+    // Test memakai state tanpa API key: 20 panggilan pertama lolos limiter lalu 503.
+    for i in 0..starlord_server::limit::TANYA_PER_AKUN {
+        let (status, _headers, resp) =
+            send_with_headers(&app, Method::POST, "/api/orbit/tanya", Some(&token), Some(body.clone()))
+                .await;
+        assert_eq!(
+            status,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "panggilan ke-{} harusnya 503: {resp}",
+            i + 1
+        );
+    }
+    let (status, headers, resp) = send_with_headers(
+        &app,
+        Method::POST,
+        "/api/orbit/tanya",
+        Some(&token),
+        Some(body.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "respons: {resp}");
+    let retry = headers
+        .get("retry-after")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<u64>().ok())
+        .expect("header Retry-After harus ada");
+    assert!(retry >= 1 && retry <= starlord_server::limit::WINDOW_SECS);
+    let v = json(&resp);
+    assert_eq!(v["error"], "Terlalu banyak permintaan. Coba lagi nanti.");
+
+    // Akun lain tidak ikut terkena limit akun siti.
+    let token_budi = login_settled(&app, "budi", "222222", "222333").await;
+    let (status, _headers, _resp) = send_with_headers(
+        &app,
+        Method::POST,
+        "/api/orbit/tanya",
+        Some(&token_budi),
+        Some(body),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
 }
