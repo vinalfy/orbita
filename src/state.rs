@@ -1,10 +1,11 @@
-//! State aplikasi: peran, tema, layar, back-stack, overlay, dan data dummy.
+//! State aplikasi: sesi login, peran, tema, layar, back-stack, overlay, dan data dari server.
 //! Navigasi tanpa router: `enum Screen` + back-stack + flag overlay.
 
 use std::time::{Duration, Instant};
 
 use dioxus::prelude::*;
 
+use crate::api::{self, BootstrapRes, LoginRes};
 use crate::model::AppData;
 
 /// Batas waktu tekan-Back dua kali di layar paling awal.
@@ -18,8 +19,6 @@ pub enum Role {
 }
 
 impl Role {
-    pub const ALL: [Role; 3] = [Role::GuruMapel, Role::WaliKelas, Role::Bk];
-
     pub fn label(self) -> &'static str {
         match self {
             Role::GuruMapel => "Guru Mapel",
@@ -28,19 +27,13 @@ impl Role {
         }
     }
 
-    pub fn description(self) -> &'static str {
-        match self {
-            Role::GuruMapel => "Catat kejadian kelas dengan cepat.",
-            Role::WaliKelas => "Pantau ringkasan kelas dan hubungi orang tua.",
-            Role::Bk => "Tindak lanjuti kasus dan catat konseling.",
-        }
-    }
-
-    pub fn icon(self) -> &'static str {
-        match self {
-            Role::GuruMapel => "user",
-            Role::WaliKelas => "users",
-            Role::Bk => "shield",
+    /// Peran ditentukan server saat login; aplikasi tidak pernah memilih peran sendiri.
+    pub fn parse(s: &str) -> Option<Role> {
+        match s {
+            "GuruMapel" => Some(Role::GuruMapel),
+            "WaliKelas" => Some(Role::WaliKelas),
+            "Bk" => Some(Role::Bk),
+            _ => None,
         }
     }
 }
@@ -74,7 +67,6 @@ pub enum Screen {
     SiswaDetail,
     KelasSaya,
     Kasus,
-    #[allow(dead_code)] // dibuka mulai Task 7 (detail kasus)
     KasusDetail,
 }
 
@@ -140,8 +132,16 @@ pub fn nav_icon(screen: Screen) -> &'static str {
 
 #[derive(Clone, Copy)]
 pub struct AppState {
-    /// `None` = masih di layar pembuka (pilih peran).
+    /// `None` = belum login (layar masuk).
     pub role: Signal<Option<Role>>,
+    /// Token sesi dari server; dipakai di header Authorization.
+    pub token: Signal<String>,
+    /// Nama akun yang login (mis. "Guru Contoh").
+    pub nama: Signal<String>,
+    /// Username akun yang login.
+    pub username: Signal<String>,
+    /// Alamat server yang dipakai sesi ini (bisa diubah di layar masuk).
+    pub base_url: Signal<String>,
     pub theme: Signal<Theme>,
     pub screen: Signal<Screen>,
     /// Riwayat layar untuk tombol Back. Layar paling atas ada di indeks terakhir.
@@ -153,6 +153,8 @@ pub struct AppState {
     pub sheet_dirty: Signal<bool>,
     /// Dialog konfirmasi "Buang catatan?" sedang tampil di atas sheet.
     pub sheet_discard_open: Signal<bool>,
+    /// Sheet pratinjau pesan orang tua untuk siswa terpilih sedang tampil.
+    pub pesan_open: Signal<bool>,
     pub profile_open: Signal<bool>,
     pub selected_student: Signal<Option<String>>,
     pub selected_kasus: Signal<Option<String>>,
@@ -168,6 +170,10 @@ impl AppState {
     pub fn new() -> Self {
         Self {
             role: Signal::new(None),
+            token: Signal::new(String::new()),
+            nama: Signal::new(String::new()),
+            username: Signal::new(String::new()),
+            base_url: Signal::new(api::default_server_url().to_string()),
             theme: Signal::new(Theme::Light),
             screen: Signal::new(Screen::HariIni),
             back: Signal::new(Vec::new()),
@@ -175,14 +181,66 @@ impl AppState {
             sheet_preset_student: Signal::new(None),
             sheet_dirty: Signal::new(false),
             sheet_discard_open: Signal::new(false),
+            pesan_open: Signal::new(false),
             profile_open: Signal::new(false),
             selected_student: Signal::new(None),
             selected_kasus: Signal::new(None),
-            data: Signal::new(AppData::dummy()),
+            data: Signal::new(AppData::default()),
             toast: Signal::new(None),
             exit_hint: Signal::new(false),
             last_root_back: Signal::new(None),
         }
+    }
+
+    /// Simpan sesi hasil login server dan data awal yang sudah difilter per peran.
+    pub fn login_success(
+        &mut self,
+        base: String,
+        username: String,
+        res: LoginRes,
+        role: Role,
+        boot: BootstrapRes,
+    ) {
+        *self.token.write() = res.token;
+        *self.nama.write() = boot.nama;
+        *self.username.write() = username;
+        *self.base_url.write() = base;
+        *self.role.write() = Some(role);
+        *self.data.write() = boot.data;
+        *self.screen.write() = Screen::HariIni;
+        self.back.write().clear();
+        *self.selected_student.write() = None;
+        *self.selected_kasus.write() = None;
+        self.close_sheet();
+        *self.pesan_open.write() = false;
+        *self.profile_open.write() = false;
+        *self.toast.write() = None;
+        self.reset_exit_hint();
+    }
+
+    /// Keluar: matikan sesi di server (tanpa menunggu) lalu kembali ke layar masuk.
+    pub fn logout(&mut self) {
+        let token = self.token.read().clone();
+        let base = self.base_url.read().clone();
+        if !token.is_empty() {
+            spawn(async move {
+                api::logout(&base, &token).await;
+            });
+        }
+        *self.token.write() = String::new();
+        *self.nama.write() = String::new();
+        *self.username.write() = String::new();
+        *self.role.write() = None;
+        *self.data.write() = AppData::default();
+        *self.screen.write() = Screen::HariIni;
+        self.back.write().clear();
+        *self.selected_student.write() = None;
+        *self.selected_kasus.write() = None;
+        self.close_sheet();
+        *self.pesan_open.write() = false;
+        *self.profile_open.write() = false;
+        *self.toast.write() = None;
+        self.reset_exit_hint();
     }
 
     fn reset_exit_hint(&mut self) {
@@ -198,6 +256,7 @@ impl AppState {
             return;
         }
         self.close_sheet();
+        *self.pesan_open.write() = false;
         *self.profile_open.write() = false;
         self.back.write().push(current);
         *self.screen.write() = target;
@@ -209,6 +268,12 @@ impl AppState {
         self.navigate(Screen::SiswaDetail);
     }
 
+    /// Pilih kasus lalu buka layar Detail Kasus (khusus BK).
+    pub fn open_kasus(&mut self, id: String) {
+        *self.selected_kasus.write() = Some(id);
+        self.navigate(Screen::KasusDetail);
+    }
+
     /// Pindah tab bottom nav: kalau target ada di back-stack, potong sampai sana;
     /// kalau tidak, dorong layar sekarang supaya Back tetap bisa kembali.
     pub fn jump_tab(&mut self, target: Screen) {
@@ -218,6 +283,7 @@ impl AppState {
             return;
         }
         self.close_sheet();
+        *self.pesan_open.write() = false;
         *self.profile_open.write() = false;
         {
             let mut back = self.back.write();
@@ -248,11 +314,18 @@ impl AppState {
             self.close_sheet();
             return BackOutcome::ClosedOverlay;
         }
+        if *self.pesan_open.read() {
+            *self.pesan_open.write() = false;
+            return BackOutcome::ClosedOverlay;
+        }
 
         let prev = self.back.write().pop();
         if let Some(prev) = prev {
             if prev != Screen::SiswaDetail {
                 *self.selected_student.write() = None;
+            }
+            if prev != Screen::KasusDetail {
+                *self.selected_kasus.write() = None;
             }
             *self.screen.write() = prev;
             return BackOutcome::Popped;
@@ -282,7 +355,7 @@ impl AppState {
                 let mut hint = self.exit_hint;
                 let mut last = self.last_root_back;
                 spawn(async move {
-                    tokio::time::sleep(ROOT_BACK_WINDOW).await;
+                    sleep_ms(ROOT_BACK_WINDOW.as_millis() as u64).await;
                     if *hint.read() {
                         *hint.write() = false;
                     }
@@ -291,19 +364,6 @@ impl AppState {
             }
             _ => {}
         }
-    }
-
-    /// Ganti peran: kembali ke Hari Ini peran itu, reset back-stack & pilihan.
-    pub fn switch_role(&mut self, role: Role) {
-        *self.role.write() = Some(role);
-        *self.screen.write() = Screen::HariIni;
-        self.back.write().clear();
-        *self.selected_student.write() = None;
-        *self.selected_kasus.write() = None;
-        self.close_sheet();
-        *self.profile_open.write() = false;
-        *self.toast.write() = None;
-        self.reset_exit_hint();
     }
 
     pub fn toggle_theme(&mut self) {
@@ -327,6 +387,7 @@ impl AppState {
 
     fn open_sheet_with(&mut self, preset: Option<String>) {
         *self.profile_open.write() = false;
+        *self.pesan_open.write() = false;
         *self.sheet_preset_student.write() = preset;
         *self.sheet_dirty.write() = false;
         *self.sheet_discard_open.write() = false;
@@ -348,8 +409,21 @@ impl AppState {
 
     pub fn open_profile(&mut self) {
         self.close_sheet();
+        *self.pesan_open.write() = false;
         *self.profile_open.write() = true;
         self.reset_exit_hint();
+    }
+
+    /// Buka pratinjau pesan orang tua untuk siswa terpilih (tidak membuka aplikasi lain).
+    pub fn open_pesan(&mut self) {
+        self.close_sheet();
+        *self.profile_open.write() = false;
+        *self.pesan_open.write() = true;
+        self.reset_exit_hint();
+    }
+
+    pub fn close_pesan(&mut self) {
+        *self.pesan_open.write() = false;
     }
 
     pub fn close_sheet(&mut self) {
@@ -364,7 +438,7 @@ impl AppState {
         *self.toast.write() = Some(message.clone());
         let mut toast = self.toast;
         spawn(async move {
-            tokio::time::sleep(Duration::from_millis(2600)).await;
+            sleep_ms(2600).await;
             if toast.read().as_deref() == Some(message.as_str()) {
                 *toast.write() = None;
             }
@@ -386,3 +460,13 @@ fn request_exit() {
     #[cfg(not(target_os = "android"))]
     std::process::exit(0);
 }
+
+/// Tunggu `ms` milidetik. Timer lewat `setTimeout` di webview, karena penggerak
+/// waktu tokio tidak selalu aktif di runtime Android.
+async fn sleep_ms(ms: u64) {
+    let mut eval = document::eval(&format!(
+        "setTimeout(() => dioxus.send('ok'), {ms});"
+    ));
+    let _ = eval.recv::<String>().await;
+}
+

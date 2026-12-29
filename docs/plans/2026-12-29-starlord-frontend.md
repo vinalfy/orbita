@@ -1,4 +1,8 @@
-# STARLORD Frontend Implementation Plan (Android)
+# STARLORD Frontend Implementation Plan (Android) - Tahap 1
+
+> **Catatan:** Task 1-7 di bawah sudah selesai. Task 8-13 lama digantikan oleh
+> [`2026-12-29-starlord-backend-ai.md`](2026-12-29-starlord-backend-ai.md) (semua peran, backend, AI).
+
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 

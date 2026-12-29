@@ -114,8 +114,9 @@ fn build_groups(data: &AppData, role: Role) -> Vec<Group> {
             });
         }
     } else {
-        for konseling in &data.konseling {
-            if let Some(student) = data.student(&konseling.student_id) {
+        // Server hanya mengirim daftar id siswa yang punya catatan konseling (tanpa isi).
+        for sid in &data.punya_konseling {
+            if let Some(student) = data.student(sid) {
                 push_unique(
                     &mut items,
                     Item {

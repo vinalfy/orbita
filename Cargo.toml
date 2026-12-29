@@ -6,6 +6,10 @@ edition = "2021"
 [dependencies]
 dioxus = { version = "0.7.10" }
 tokio = { version = "1", features = ["sync", "time"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Hanya HTTP polos ke server lokal (10.0.2.2 / IP Wi-Fi laptop); TLS dipegang server.
+reqwest = { version = "0.12", default-features = false, features = ["json"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.21"

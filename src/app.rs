@@ -1,4 +1,4 @@
-//! Root aplikasi: provider state, layar pembuka atau shell mobile (app bar + layar +
+//! Root aplikasi: provider state, layar masuk atau shell mobile (app bar + layar +
 //! bottom nav + FAB + overlay).
 
 use dioxus::prelude::*;
@@ -10,11 +10,14 @@ use crate::components::bottom_sheet::BottomSheet;
 use crate::components::button::Button;
 use crate::components::icons::Icon;
 use crate::components::kejadian_sheet::KejadianSheet;
+use crate::components::pesan_sheet::PesanSheet;
 use crate::screens::hari_ini::HariIni;
-use crate::screens::role_picker::RolePicker;
+use crate::screens::kasus::KasusList;
+use crate::screens::kasus_detail::KasusDetail;
+use crate::screens::kelas_saya::KelasSaya;
+use crate::screens::login::Login;
 use crate::screens::siswa::SiswaList;
 use crate::screens::siswa_detail::SiswaDetail;
-use crate::screens::PlaceholderScreen;
 use crate::state::{use_app_state, AppState, Role, Screen, Theme};
 
 #[component]
@@ -30,7 +33,7 @@ pub fn App() -> Element {
     let role = *st.role.read();
 
     let content = match role {
-        None => rsx! { RolePicker {} },
+        None => rsx! { Login {} },
         Some(role) => rsx! { Shell { role } },
     };
 
@@ -63,6 +66,8 @@ fn Shell(role: Role) -> Element {
     let screen = *st.screen.read();
     let profile_open = *st.profile_open.read();
     let sheet_open = *st.sheet_open.read();
+    let pesan_open = *st.pesan_open.read();
+    let has_student = st.selected_student.read().is_some();
 
     let is_detail = screen.is_detail();
     // Panah kembali hanya di layar detail; layar tab tetap berjudul + avatar (tombol Back
@@ -81,9 +86,9 @@ fn Shell(role: Role) -> Element {
         Screen::HariIni => rsx! { HariIni {} },
         Screen::Siswa => rsx! { SiswaList {} },
         Screen::SiswaDetail => rsx! { SiswaDetail {} },
-        Screen::KelasSaya => rsx! { PlaceholderScreen { body: "Ringkasan kelas Anda akan tampil di sini." } },
-        Screen::Kasus => rsx! { PlaceholderScreen { body: "Daftar kasus aktif akan tampil di sini." } },
-        Screen::KasusDetail => rsx! { PlaceholderScreen { body: "Detail kasus dan sesi konseling akan tampil di sini." } },
+        Screen::KelasSaya => rsx! { KelasSaya {} },
+        Screen::Kasus => rsx! { KasusList {} },
+        Screen::KasusDetail => rsx! { KasusDetail {} },
     };
 
     rsx! {
@@ -127,7 +132,11 @@ fn Shell(role: Role) -> Element {
             }
 
             if sheet_open {
-                KejadianSheet { role }
+                KejadianSheet {}
+            }
+
+            if pesan_open && has_student {
+                PesanSheet {}
             }
         }
     }
@@ -139,14 +148,23 @@ fn ProfileMenu(role: Role) -> Element {
     let theme = *st.theme.read();
     let light_selected = if theme == Theme::Light { "true" } else { "false" };
     let dark_selected = if theme == Theme::Dark { "true" } else { "false" };
+    let nama = st.nama.read().clone();
+    let username = st.username.read().clone();
+    let base_url = st.base_url.read().clone();
+    let display_name = if nama.is_empty() { role.label().to_string() } else { nama };
 
     rsx! {
         div { class: "profile-id",
-            Avatar { name: role.label().to_string(), size: 44 }
+            Avatar { name: display_name.clone(), size: 44 }
             div { class: "profile-text",
-                div { class: "profile-name", "{role.label()}" }
-                div { class: "profile-role", "Peran aktif" }
+                div { class: "profile-name", "{display_name}" }
+                div { class: "profile-role", "{role.label()} · @{username}" }
             }
+        }
+
+        div { class: "profile-server",
+            {Icon("info", 16)}
+            span { class: "profile-server-text", "Server: {base_url}" }
         }
 
         h3 { class: "sheet-section-title", "Tema" }
@@ -169,25 +187,15 @@ fn ProfileMenu(role: Role) -> Element {
             }
         }
 
-        h3 { class: "sheet-section-title", "Ganti peran" }
-        div { class: "role-options",
-            for r in Role::ALL {
-                button {
-                    key: "{r:?}",
-                    class: "role-option",
-                    r#type: "button",
-                    "aria-pressed": if r == role { "true" } else { "false" },
-                    onclick: move |_| st.switch_role(r),
-                    span { class: "role-option-icon", {Icon(r.icon(), 20)} }
-                    span { class: "role-option-main",
-                        span { class: "role-option-name", "{r.label()}" }
-                        span { class: "role-option-desc", "{r.description()}" }
-                    }
-                    if r == role {
-                        span { class: "role-option-check", {Icon("check", 18)} }
-                    }
-                }
-            }
+        h3 { class: "sheet-section-title", "Sesi" }
+        Button {
+            variant: "danger",
+            full_width: true,
+            on_click: move |_| st.logout(),
+            span { "Keluar" }
+        }
+        p { class: "field-help",
+            "Keluar akan mengakhiri sesi di server dan kembali ke layar masuk."
         }
     }
 }

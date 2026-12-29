@@ -4,36 +4,19 @@
 
 use dioxus::prelude::*;
 
+use crate::api;
 use crate::components::avatar::Avatar;
 use crate::components::bottom_sheet::BottomSheet;
 use crate::components::button::Button;
 use crate::components::icons::Icon;
-use crate::model::{Kejadian, Student, HARI_INI_DUMMY};
-use crate::state::{use_app_state, Role};
+use crate::model::Student;
+use crate::state::use_app_state;
 
 const JENIS: [&str; 3] = ["Pelanggaran", "Prestasi", "Lainnya"];
 const MAX_CATATAN: usize = 300;
 
-/// Jam otomatis (WIB) untuk kejadian baru; tanggal memakai label dummy "hari ini".
-fn jam_sekarang_wib() -> String {
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    let wib = (secs + 7 * 3600) % 86_400;
-    format!("{:02}:{:02}", wib / 3600, (wib % 3600) / 60)
-}
-
-fn pencatat_label(role: Role) -> &'static str {
-    match role {
-        Role::GuruMapel => "Guru Contoh",
-        Role::WaliKelas => "Wali Contoh",
-        Role::Bk => "BK Contoh",
-    }
-}
-
 #[component]
-pub fn KejadianSheet(role: Role) -> Element {
+pub fn KejadianSheet() -> Element {
     let mut st = use_app_state();
     let preset = st.sheet_preset_student.read().clone();
     let mut student_id = use_signal(|| preset);
@@ -41,7 +24,11 @@ pub fn KejadianSheet(role: Role) -> Element {
     let mut jenis = use_signal(|| JENIS[0].to_string());
     let mut catatan = use_signal(String::new);
     let mut perlu_tl = use_signal(|| false);
+    let mut saving = use_signal(|| false);
+    let mut save_error = use_signal(|| Option::<String>::None);
     let discard_open = *st.sheet_discard_open.read();
+    let saving_now = *saving.read();
+    let save_error_now = save_error.read().clone();
 
     let students = st.data.read().students.clone();
     let selected = student_id.read().clone();
@@ -67,6 +54,9 @@ pub fn KejadianSheet(role: Role) -> Element {
     let valid = selected_student.is_some() && !catatan_now.trim().is_empty();
 
     let on_save = move |_| {
+        if *saving.read() {
+            return;
+        }
         let Some(sid) = student_id.read().clone() else {
             return;
         };
@@ -74,19 +64,26 @@ pub fn KejadianSheet(role: Role) -> Element {
         if note.is_empty() {
             return;
         }
-        let new_id = st.data.read().next_kejadian_id();
-        let kejadian = Kejadian {
-            id: new_id,
-            student_id: sid,
-            jenis: jenis.read().clone(),
-            catatan: note,
-            waktu: format!("{HARI_INI_DUMMY} {}", jam_sekarang_wib()),
-            pencatat: pencatat_label(role).to_string(),
-            perlu_tindak_lanjut: *perlu_tl.read(),
-        };
-        st.data.write().kejadian.insert(0, kejadian);
-        st.close_sheet();
-        st.show_toast("Kejadian tersimpan".into());
+        let jenis_now = jenis.read().clone();
+        let perlu = *perlu_tl.read();
+        let base = st.base_url.read().clone();
+        let token = st.token.read().clone();
+        save_error.set(None);
+        saving.set(true);
+        spawn(async move {
+            match api::create_kejadian(&base, &token, &sid, &jenis_now, &note, perlu).await {
+                Ok(kejadian) => {
+                    saving.set(false);
+                    st.data.write().kejadian.insert(0, kejadian);
+                    st.close_sheet();
+                    st.show_toast("Kejadian tersimpan".into());
+                }
+                Err(e) => {
+                    saving.set(false);
+                    save_error.set(Some(e));
+                }
+            }
+        });
     };
 
     let on_close = move |_| st.request_close_sheet();
@@ -98,6 +95,12 @@ pub fn KejadianSheet(role: Role) -> Element {
             on_close,
             footer: rsx! {
                 div { class: "form-footer",
+                    if let Some(msg) = save_error_now.clone() {
+                        p { class: "inline-error", role: "alert",
+                            {Icon("warning", 16)}
+                            span { "{msg}" }
+                        }
+                    }
                     if !valid {
                         p { class: "form-hint", id: "simpan-hint",
                             "Pilih siswa dan isi catatan untuk menyimpan."
@@ -106,14 +109,20 @@ pub fn KejadianSheet(role: Role) -> Element {
                     div { class: "form-actions",
                         Button {
                             variant: "ghost",
+                            disabled: saving_now,
                             on_click: move |_| st.request_close_sheet(),
                             "Batal"
                         }
                         Button {
                             variant: "primary",
-                            disabled: !valid,
+                            disabled: !valid || saving_now,
                             on_click: on_save,
-                            "Simpan"
+                            if saving_now {
+                                span { class: "spinner", "aria-hidden": "true" }
+                                span { "Menyimpan..." }
+                            } else {
+                                span { "Simpan" }
+                            }
                         }
                     }
                 }
@@ -259,7 +268,7 @@ pub fn KejadianSheet(role: Role) -> Element {
 
                 div { class: "field-meta",
                     {Icon("info", 14)}
-                    span { "Pencatat: {pencatat_label(role)}. Waktu diisi otomatis saat disimpan." }
+                    span { "Pencatat mengikuti akun yang login. Waktu diisi otomatis oleh server saat disimpan." }
                 }
             }
         }

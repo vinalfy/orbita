@@ -1,4 +1,4 @@
-# STARLORD — Design Spec (Tahap 1: Frontend/UI, Android)
+# STARLORD — Design Spec (Frontend semua peran + Backend + AI)
 
 ## Intent & Why
 
@@ -6,8 +6,19 @@ Staf sekolah (guru mapel, wali kelas, BK) menyimpan catatan siswa di banyak
 tempat (buku, Excel, chat), sehingga sulit melihat riwayat satu siswa secara
 utuh. STARLORD menyatukan catatan itu di satu tempat.
 
-Tahap ini **hanya frontend/UI** — belum ada backend, database, atau API.
-Semua data dummy, tidak memakai nama/data siswa asli.
+Cakupan sekarang: **frontend untuk ketiga peran**, **backend lokal** (`server/`,
+Rust Axum + SQLite di laptop sekolah), dan **fitur AI** (Claude API lewat server).
+Semua data **fiktif**; tidak ada nama/data siswa asli. Server hanya untuk jaringan
+lokal (emulator / Wi-Fi sekolah) dan **tidak boleh diekspos ke internet**.
+
+### Prinsip inspirasi (bukan salinan)
+
+Inspirasi visual diambil dari komponen di situs yang sedang dibuka di Chrome
+(DeskDive, hanya melihat dan menggulir): permukaan gelap yang tenang dengan aksen
+krem/hangat, kartu yang terasa taktil, label kategori yang jelas + deskripsi
+singkat, dan mikro-interaksi kecil 150–250 ms (tekan, geser, muncul halus).
+Yang diambil **hanya prinsipnya** (warna hangat di atas permukaan tenang, gerak
+taktil kecil, hierarki jelas); tidak ada kode, komponen, atau aset yang disalin.
 
 ## Target platform
 
@@ -26,25 +37,70 @@ Semua data dummy, tidak memakai nama/data siswa asli.
   - **Wali kelas** — melihat ringkasan kelas + menghubungi orang tua.
   - **BK** — menindaklanjuti kasus + mencatat konseling (rahasia).
 
-## Non-goals (bukan tahap ini)
+## Non-goals
 
-Rapor, nilai, keuangan, jadwal pelajaran, login/autentikasi riil, input absensi.
+Rapor, nilai, keuangan, jadwal pelajaran, input absensi, kirim pesan WhatsApp
+otomatis, membuat janji konseling baru, dan eksposur server ke internet.
 
 ## Roles & Access
 
 | Peran | Bottom nav | Akses khusus |
 |-------|-----------|--------------|
 | Guru Mapel | Hari Ini · Siswa | Catat kejadian (tombol mengambang) |
-| Wali Kelas | Hari Ini · Kelas Saya · Siswa | Ringkasan kelas; Hubungi orang tua |
-| BK | Hari Ini · Kasus · Siswa | Kasus, sesi/janji konseling, baca isi konseling |
+| Wali Kelas | Hari Ini · Kelas Saya · Siswa | Ringkasan kelas; Pratinjau pesan orang tua (draf AI) |
+| BK | Hari Ini · Kasus · Siswa | Kasus + Detail Kasus, baca isi konseling, tandai kasus selesai |
 
-- **Pembuka:** beralih peran lewat layar pembuka, dan bisa diganti dari menu profil.
-- **Ganti peran → kembali ke Hari Ini peran itu**, supaya halaman rahasia tidak tertinggal.
+- **Pembuka:** layar **Masuk** (username + PIN). Akun contoh: `guru/1111`,
+  `wali/2222`, `bk/3333`. **Peran ditentukan server** dari akun; aplikasi tidak
+  pernah memilih peran sendiri.
+- **Alamat server** bisa diedit di layar Masuk (default `http://10.0.2.2:8787`
+  untuk emulator; HP memakai `http://<IP-Wi-Fi-laptop>:8787`).
+- **Keluar** (menu profil) mematikan sesi di server lalu kembali ke layar Masuk.
+- Data yang diterima aplikasi sudah difilter server sesuai peran akun.
+
+## Backend (`server/`, Axum + SQLite)
+
+- Rust Axum 0.8 + SQLite (`rusqlite`, bundled). Berjalan di laptop:
+  `cargo run --manifest-path server/Cargo.toml` (default `0.0.0.0:8787`).
+- Tabel: `users` (PIN di-hash **Argon2**), `students`, `kejadian`, `tindak_lanjut`,
+  `konseling`, `kasus`, `absensi`, `kontak`. Seed data fiktif otomatis saat DB kosong.
+- Sesi: token acak 32 byte di memori, dikirim lewat `Authorization: Bearer`.
+- **Otorisasi ditegakkan di server** (bukan hanya UI):
+  - `/api/bootstrap` mengosongkan `konseling` dan `kasus` untuk peran selain BK;
+    hanya `punya_konseling` (daftar id siswa) yang dikirim.
+  - `/api/kasus`, `/api/kasus/{id}`, `/api/kasus/{id}/selesai` → **BK saja** (403).
+  - `/api/ai/pesan-orang-tua` → Wali Kelas & BK saja.
+  - `/api/kejadian`, `/api/tindak-lanjut/{id}/selesai` → semua peran ber-token.
+  - Tanpa token / token palsu → 401; body JSON tidak valid dicek setelah auth (401).
+- **Tidak pernah ada endpoint yang mengirim isi/topik/tanggal konseling ke non-BK.**
+
+## AI (Claude API lewat server)
+
+- Ringkasan riwayat siswa dan draf pesan orang tua dibuat **server** memanggil
+  Claude API (`https://api.anthropic.com/v1/messages`, header `x-api-key`,
+  `anthropic-version: 2023-06-01`).
+- **Model:** dicek di dokumentasi resmi Claude Platform (halaman Models overview).
+  Dokumentasi menyebut **Sonnet 5.6** sebagai pilihan utama untuk sebagian besar
+  beban kerja; ID model di halaman itu dirender kosong di salinan yang bisa
+  dibaca, jadi ID persisnya **tidak bisa dikonfirmasi** dari dokumen. Karena itu
+  `DEFAULT_MODEL` sengaja kosong dan model diatur lewat env `ANTHROPIC_MODEL`
+  (mis. ID Sonnet terbaru dari dashboard Anthropic). Bila kosong, server
+  mengembalikan pesan error yang jelas (bukan 500).
+- **Kunci** hanya dari env `ANTHROPIC_API_KEY` di server; tidak pernah ada di APK,
+  git, log, atau database.
+- **Catatan konseling tidak pernah dikirim ke AI**: konteks hanya siswa, absensi,
+  kejadian, tindak lanjut (fungsi `ai::context_for` tidak menyentuh tabel
+  `konseling`/`kasus`; diuji).
+- **Keluaran** selalu berlabel **"Draf AI, periksa dulu"**, tampil di textarea yang
+  bisa diedit, **tidak pernah dikirim otomatis**.
+- Tanpa kunci: server membalas 503 dengan pesan "AI belum dikonfigurasi: set
+  ANTHROPIC_API_KEY di server lalu jalankan ulang server." Fitur AI dilaporkan
+  sebagai **BELUM DIUJI** dengan panggilan sungguhan sampai kunci tersedia.
 
 ## Navigation (mobile)
 
 - **Bottom navigation** (bukan sidebar): 2–3 item, sesuai peran. Item aktif + label.
-- **Top app bar**: judul halaman + pencarian + avatar profil (menu: ganti peran, ganti tema).
+- **Top app bar**: judul halaman + avatar profil (menu: tema, info server, keluar).
 - **Layar detail = layar penuh**: dibuka dari kartu/baris, top app bar berisi tombol
   kembali (panah) + judul. Bottom nav tidak tampil di layar detail.
 - **Tombol mengambang (FAB)** "Catat kejadian" — tersedia semua peran, di atas bottom nav.
@@ -59,22 +115,36 @@ Rapor, nilai, keuangan, jadwal pelajaran, login/autentikasi riil, input absensi.
 
 ## Screen map
 
-**Pembuka (full screen):** pilih peran (Guru Mapel / Wali Kelas / BK).
+**Pembuka (full screen):** Masuk (alamat server, username, PIN). Setelah login,
+aplikasi membuka shell peran dari server.
 
 | Peran | Layar (list → detail full-screen) |
 |-------|-------|
-| Guru Mapel | Hari Ini · Siswa · Detail Siswa |
-| Wali Kelas | Hari Ini · Kelas Saya · Siswa · Detail Siswa (+ Hubungi ortu) |
-| BK | Hari Ini · Kasus · Detail Kasus (sesi + buat janji) · Siswa · Detail Siswa (+ konseling lengkap) |
+| Guru Mapel | Hari Ini · Siswa · Detail Siswa (ringkasan AI + riwayat) |
+| Wali Kelas | Hari Ini · Kelas Saya · Siswa · Detail Siswa (+ Pratinjau pesan orang tua) |
+| BK | Hari Ini · Kasus · Detail Kasus · Siswa · Detail Siswa (+ konseling lengkap, ringkasan AI, pratinjau pesan) |
 
 **"Catat kejadian"** = **bottom sheet** (bukan modal), dibuka dari FAB (atau tombol di
 detail siswa). Isi: siswa (cari nama), jenis, catatan singkat, perlu tindak lanjut.
-Waktu & pencatat otomatis. **Tombol Simpan tetap terlihat saat keyboard muncul.**
-Jika dibuka dari Detail Siswa, siswa sudah terpilih.
+Pencatat mengikuti akun yang login; waktu diisi otomatis oleh server. **Tombol
+Simpan tetap terlihat saat keyboard muncul.** Jika dibuka dari Detail Siswa, siswa
+sudah terpilih. Isian kotor tidak hilang tanpa dialog "Buang catatan?".
 
-**"Hubungi orang tua":** kontak dummy + tombol "Buka WhatsApp" (hanya pratinjau pesan, tidak membuka apa pun).
+**"Pratinjau pesan orang tua"** = bottom sheet (Wali Kelas & BK) berisi kontak
+dummy, tombol "Buat draf AI", label "Draf AI, periksa dulu", dan textarea yang
+bisa diedit. **Hanya pratinjau**: tidak membuka aplikasi lain dan tidak mengirim
+pesan.
 
-**Absensi:** data dummy read-only.
+**Tindak lanjut:** tombol "Tandai selesai" di Detail Siswa (semua peran) memanggil
+server; status berubah menjadi badge "Selesai" dan hilang dari daftar "perlu
+perhatian".
+
+**Absensi:** data contoh read-only.
+
+**State:** semua layar punya state kosong bernama (mis. "Belum ada kasus.",
+"Tidak ada siswa yang cocok."), state memuat (spinner + teks "Menyimpan...",
+"Menyesuaikan..."), dan state error (kotak `role="alert"` dengan ikon + pesan
+yang bisa ditindaklanjuti). Login menampilkan "Memeriksa...".
 
 ## Confidentiality (catatan konseling)
 
@@ -82,19 +152,22 @@ Catatan konseling **hanya boleh dibaca BK**. Untuk peran lain, tampil hanya
 keterangan **"Ada catatan konseling (rahasia)"** — tanpa isi, topik, atau cuplikan —
 di detail siswa, pencarian, dan daftar "perlu perhatian".
 
-> **Ini penyembunyian di UI saja, bukan keamanan.** Keamanan riil (otorisasi server)
-> dicatat sebagai pekerjaan tahap backend.
+> **Keamanan riil ada di server** (lihat bagian Backend): data konseling tidak
+> pernah dikirim ke non-BK, dan endpoint khusus BK menolak peran lain. UI hanya
+> merender apa yang dikirim server.
 
-## Data model (dummy)
+## Data model (field sama dengan JSON server)
 
 - `Role` (GuruMapel | WaliKelas | Bk), `Theme` (Light | Dark), `Screen` (enum navigasi).
 - `Student` = `{ id, name, kelas }`.
 - `Kejadian` = `{ id, student_id, jenis, catatan, waktu, pencatat, perlu_tindak_lanjut }`.
 - `TindakLanjut` = `{ id, student_id, deskripsi, selesai }`.
-- `Konseling` = `{ id, student_id, tanggal, isi }` (rahasia).
-- `Kasus` = `{ id, student_id, judul, status, sesi_konseling }`.
+- `Konseling` = `{ id, student_id, tanggal, isi }` (rahasia, BK saja).
+- `Kasus` = `{ id, student_id, judul, status, sesi_konseling }` (BK saja).
 - `Absensi` = `{ student_id, hadir, tidak_hadir }` (read-only).
 - `KontakOrangTua` = `{ student_id, nama, telp }`.
+- `Bootstrap` = data di atas + `role`, `nama`, `hari_ini`, `punya_konseling`
+  (id siswa saja), `kelas_wali` (hanya Wali Kelas).
 
 ## Visual Design System (mobile)
 
@@ -167,9 +240,11 @@ Status = tint background lembut + teks/ikon kuat; pasangan ≥ 4.5:1 (terverifik
 
 ### Motion
 
-- Hanya untuk perubahan state: buka/tutup bottom sheet (slide+fade 150–200ms),
-  transisi fokus, item aktif bottom nav, ganti peran (fade ringan).
-- Hormati `prefers-reduced-motion: reduce`.
+- Hanya untuk perubahan state: buka bottom sheet (slide+fade 200ms), backdrop
+  (fade 180ms), dialog konfirmasi (fade + pop 180ms), snackbar (180ms), masuk
+  layar (fade + geser 6px, 200ms), transisi warna/fokus 150ms, item aktif bottom nav.
+- Semua durasi di rentang 150–250 ms dengan `--ease: cubic-bezier(0.2, 0, 0, 1)`.
+- Hormati `prefers-reduced-motion: reduce` (animasi/transisi dimatikan).
 
 ### Accessibility
 
@@ -187,6 +262,26 @@ Tidak dipakai pada tahap ini (dicadangkan opsional, maksimal satu dan ringan).
 
 - Rust + Dioxus **0.7** (target Android; desktop untuk pratinjau). Dependensi seminimal mungkin.
 - Styling CSS biasa + design tokens (CSS variables). Tanpa React/TypeScript/Tailwind.
-- Desain orisinal — tidak menyalin komponen situs lain.
+- Desain orisinal — tidak menyalin komponen situs lain (hanya prinsip warna, tata
+  letak, dan gerak seperti dijelaskan di bagian Prinsip inspirasi).
 - Seluruh file dibuat di dalam `Documents/STARLORD`.
 - Navigasi **tanpa router** (enum `Screen` + back-stack); back button Android lewat JNI bridge.
+- Jaringan Android: hanya izin **INTERNET**, dan HTTP polos (cleartext) hanya untuk
+  build debug/pratinjau ke server lokal (`android/AndroidManifest.xml`).
+- Tidak ada em dash (`—`) di teks UI.
+
+## Dependencies (dengan alasan)
+
+| Crate | Untuk | Alasan |
+|-------|-------|--------|
+| `dioxus` 0.7.10 | UI | Framework yang dipilih; `dx` 0.7.12 tidak mengubah crate. |
+| `tokio` (sync, time) | timer snackbar / debounce | Sudah dipakai Dioxus. |
+| `serde`, `serde_json` | JSON API | Serialisasi data server. |
+| `reqwest` 0.12 (tanpa TLS) | HTTP ke server lokal | Klien HTTP standar; HTTP polos ke 10.0.2.2 / IP Wi-Fi, TLS dipegang server. |
+| `jni` 0.21 (Android) | Back button | Jembatan `MainActivity.kt` → Rust. |
+| `axum` 0.8 + `tokio` | server | Web framework standar; routing + JSON. |
+| `rusqlite` 0.32 (bundled) | server | SQLite tertanam tanpa instalasi terpisah. |
+| `argon2` 0.5 | server | Hash PIN (Argon2id) sesuai standar password hashing. |
+| `rand` 0.8 | server | Token sesi acak. |
+| `reqwest` 0.12 (json, native-tls) | server | Memanggil Claude API lewat HTTPS. |
+| `tower`, `http-body-util` (dev) | test server | Menguji router Axum tanpa membuka port. |

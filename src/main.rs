@@ -1,5 +1,6 @@
 use dioxus::prelude::*;
 
+mod api;
 mod app;
 mod components;
 #[cfg(target_os = "android")]
