@@ -527,6 +527,133 @@ pub struct KontakOrangTua {
     pub telp: String,
 }
 
+pub fn label_status_agen(status: &str) -> String {
+    match status {
+        "Berjalan" => "Berjalan".to_string(),
+        "MenungguPersetujuan" => "Menunggu persetujuan".to_string(),
+        "Menunggu" => "Menunggu".to_string(),
+        "Disetujui" => "Disetujui".to_string(),
+        "Selesai" => "Selesai".to_string(),
+        "Ditolak" => "Ditolak".to_string(),
+        "Gagal" => "Gagal".to_string(),
+        other if other.trim().is_empty() => "Berjalan".to_string(),
+        other => other.to_string(),
+    }
+}
+
+pub fn variant_status_agen(status: &str) -> &'static str {
+    match status {
+        "MenungguPersetujuan" | "Disetujui" => "solid",
+        "Selesai" => "double",
+        "Ditolak" | "Menunggu" => "dashed",
+        "Gagal" => "underlined",
+        _ => "outline",
+    }
+}
+
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize, Default)]
+pub struct AgentRun {
+    #[serde(default)]
+    pub run_id: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub ringkasan: String,
+}
+
+impl AgentRun {
+    pub fn status_label(&self) -> String {
+        label_status_agen(&self.status)
+    }
+
+    pub fn badge_variant(&self) -> &'static str {
+        variant_status_agen(&self.status)
+    }
+}
+
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize, Default)]
+pub struct AgentLangkah {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub urutan: i64,
+    #[serde(default)]
+    pub nama_tool: String,
+    #[serde(default)]
+    pub argumen: serde_json::Value,
+    #[serde(default)]
+    pub jenis: String,
+    #[serde(default)]
+    pub butuh_persetujuan: bool,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub hasil: serde_json::Value,
+}
+
+impl AgentLangkah {
+    pub fn status_label(&self) -> String {
+        if self.status == "MenungguPersetujuan" {
+            return "Perlu Persetujuan".to_string();
+        }
+        label_status_agen(&self.status)
+    }
+
+    pub fn badge_variant(&self) -> &'static str {
+        variant_status_agen(&self.status)
+    }
+
+    pub fn bisa_diputuskan(&self) -> bool {
+        self.status == "MenungguPersetujuan"
+    }
+
+    pub fn otomatis(&self) -> bool {
+        self.jenis.eq_ignore_ascii_case("Baca")
+    }
+}
+
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize, Default)]
+pub struct AgentPersetujuan {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub langkah_id: String,
+    #[serde(default)]
+    pub keputusan: String,
+    #[serde(default)]
+    pub alasan: String,
+    #[serde(default)]
+    pub argumen: serde_json::Value,
+    #[serde(default)]
+    pub oleh_user_id: String,
+    #[serde(default)]
+    pub waktu: String,
+}
+
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize, Default)]
+pub struct AgentResponse {
+    #[serde(default)]
+    pub run_id: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub ringkasan: String,
+    #[serde(default)]
+    pub langkah: Vec<AgentLangkah>,
+    #[serde(default)]
+    pub persetujuan: Vec<AgentPersetujuan>,
+}
+
+impl AgentResponse {
+    pub fn run(&self) -> AgentRun {
+        AgentRun {
+            run_id: self.run_id.clone(),
+            status: self.status.clone(),
+            ringkasan: self.ringkasan.clone(),
+        }
+    }
+}
+
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct AppData {

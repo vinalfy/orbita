@@ -6,6 +6,7 @@ use crate::api;
 use crate::components::button::Button;
 use crate::components::demo_note::DemoNote;
 use crate::components::icons::Icon;
+use crate::components::rencana_aksi::RencanaAksi;
 use crate::components::saran_card::SaranCard;
 use crate::components::status_badge::StatusBadge;
 use crate::model::{SaranOrbit, StatusSaran};
@@ -50,6 +51,47 @@ pub fn Beranda() -> Element {
     let mut loading = use_signal(|| true);
     let mut error = use_signal(|| Option::<String>::None);
     let mut refresh = use_signal(|| 0u32);
+    let mut agent_teks = use_signal(String::new);
+    let agent_teks_now = agent_teks.read().clone();
+    let agent_karakter = agent_teks_now.chars().count();
+    let agent_sisa = 1000usize.saturating_sub(agent_karakter);
+    let agent_kirim_busy = *st.agent_kirim.read() || *st.agent_loading.read();
+    let agent_bisa_kirim = !agent_kirim_busy
+        && !agent_teks_now.trim().is_empty()
+        && agent_karakter <= 1000;
+
+    let mut kirim_perintah = move || {
+        if *st.agent_kirim.read() || *st.agent_loading.read() {
+            return;
+        }
+        let perintah = agent_teks.read().trim().to_string();
+        if perintah.is_empty() {
+            *st.agent_error.write() = Some("Perintah wajib diisi.".into());
+            return;
+        }
+        if perintah.chars().count() > 1000 {
+            *st.agent_error.write() = Some("Perintah maksimal 1000 karakter.".into());
+            return;
+        }
+        let base = st.base_url.read().clone();
+        let token = st.token.read().clone();
+        *st.agent_error.write() = None;
+        *st.agent_kirim.write() = true;
+        spawn(async move {
+            match api::agent_mulai(&base, &token, &perintah).await {
+                Ok(res) => {
+                    *st.agent_kirim.write() = false;
+                    agent_teks.set(String::new());
+                    st.terapkan_agen(res);
+                    st.show_toast("Rencana aksi siap diperiksa".into());
+                }
+                Err(e) => {
+                    *st.agent_kirim.write() = false;
+                    *st.agent_error.write() = Some(e);
+                }
+            }
+        });
+    };
 
     use_effect(move || {
         let _ = *refresh.read();
@@ -177,6 +219,51 @@ pub fn Beranda() -> Element {
                 div { class: "section-title-row",
                     h3 { class: "section-title", "Kotak Orbit" }
                     span { class: "section-note num", "{saran_now.len()} menunggu keputusan" }
+                }
+
+                form {
+                    class: "agent-composer",
+                    novalidate: true,
+                    onsubmit: move |evt| {
+                        evt.prevent_default();
+                        kirim_perintah();
+                    },
+                    label { class: "field-label", r#for: "orbit-perintah", "Perintah untuk Orbit" }
+                    textarea {
+                        id: "orbit-perintah",
+                        class: "field-input agent-composer-input",
+                        rows: 3,
+                        maxlength: "1000",
+                        placeholder: "Tulis perintah...",
+                        value: "{agent_teks_now}",
+                        disabled: agent_kirim_busy,
+                        oninput: move |evt| agent_teks.set(evt.value()),
+                    }
+                    div { class: "agent-composer-foot",
+                        span { class: "field-help num", "sisa: {agent_sisa}" }
+                        button {
+                            class: "btn btn--primary agent-kirim-btn",
+                            r#type: "submit",
+                            disabled: !agent_bisa_kirim,
+                            if agent_kirim_busy {
+                                span { class: "spinner", "aria-hidden": "true" }
+                                span { "Mengirim..." }
+                            } else {
+                                span { "Kirim Perintah" }
+                            }
+                        }
+                    }
+                }
+
+                RencanaAksi {
+                    on_changed: move |_| {
+                        let n = *refresh.read();
+                        refresh.set(n + 1);
+                    },
+                }
+
+                div { class: "orbit-subhead",
+                    h4 { class: "orbit-subtitle", "Saran Orbit" }
                 }
                 if saran_now.is_empty() {
                     div { class: "empty-state",

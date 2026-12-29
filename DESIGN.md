@@ -77,6 +77,34 @@ Ukuran dasar 15px, line-height 1.5; judul layar 22px tebal 800; angka memakai
   tolak dan koreksi wajib alasan.
 - **Grafik nilai** batang monokrom (Tugas, UTS, UAS) dan daftar nilai akhir.
 - **Formulir**: input tinggi 48px, font 16px, fokus outline tebal; PIN 6 digit.
+- **Rencana Aksi agen** di Kotak Orbit: komposer perintah (textarea 3 baris,
+  penghitung sisa 1000 karakter, tombol Kirim Perintah 44px+, baris status saat
+  mengirim), lalu rail langkah bernomor dengan kartu per langkah. Tiap kartu
+  menampilkan nama tool, ringkasan argumen, badge, disclosure "Data pendukung"
+  (`aria-expanded`, tombol 44px+) berisi JSON argumen dan hasil, serta tombol
+  Setujui / Edit / Tolak 44px+ hanya pada langkah `MenungguPersetujuan`. Langkah
+  `Menunggu` terkunci dengan garis putus-putus; langkah selesai memakai garis
+  ganda; langkah ditolak putus-putus; gagal garis bawah tebal. Aksi tulis tidak
+  pernah dijalankan sebelum guru menyetujui. Edit memakai bottom sheet berisi
+  JSON argumen, tolak memakai bottom sheet dengan alasan wajib.
+
+### Badge Otomatis vs Perlu Persetujuan
+
+- Badge selalu berbentuk pill dengan label teks dan titik status (`.badge--dot`).
+- **Otomatis** (langkah baca): `badge--outline`, latar putih, garis hitam.
+- **Perlu Persetujuan** (langkah tulis menunggu keputusan): `badge--solid`,
+  latar hitam, teks putih.
+- Status lain memakai varian pola yang sudah ada: Menunggu putus-putus, Selesai
+  ganda, Ditolak putus-putus, Gagal garis bawah tebal. Tidak ada warna aksen.
+
+### Referensi visual Cult UI (diadaptasi ke monokrom)
+
+Struktur interaksi komposer perintah, tumpukan kartu saran, wizard langkah
+expandable, disclosure data pendukung, badge halo, dan penataan token diambil
+sebagai referensi dari Cult UI. Proyek ini tetap Dioxus + CSS biasa: tidak ada
+React, Tailwind, motion, gradien, rim, glow, bayangan, atau animasi mewah.
+Gerak hanya memakai `--speed` 150ms dengan `--ease` dan mati saat
+`prefers-reduced-motion`.
 
 ## Validasi Klien
 
@@ -95,4 +123,8 @@ tombol "Coba lagi" bila relevan), dan berhasil (snackbar hitam-putih).
 ## Kontrak Server
 
 Endpoint yang dipakai frontend dan endpoint baru yang diasumsikan dicatat di
-`docs/api-contract.md`.
+`docs/api-contract.md`. Alamat default mengarah ke hosting HTTPS
+(`https://orbita.example.com`, placeholder); alamat kosong memakai default,
+tanpa skema dianggap `https://`, dan `http://` hanya diizinkan untuk
+`127.0.0.1`, `localhost`, atau `10.0.2.2` dengan pesan
+"Koneksi publik wajib HTTPS." untuk alamat publik lain.

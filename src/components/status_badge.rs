@@ -4,8 +4,17 @@
 use dioxus::prelude::*;
 
 #[component]
-pub fn StatusBadge(label: String, #[props(default = "outline")] variant: &'static str) -> Element {
+pub fn StatusBadge(
+    label: String,
+    #[props(default = "outline")] variant: &'static str,
+    #[props(default = false)] dot: bool,
+) -> Element {
+    let class = if dot {
+        format!("badge badge--{variant} badge--dot")
+    } else {
+        format!("badge badge--{variant}")
+    };
     rsx! {
-        span { class: "badge badge--{variant}", "{label}" }
+        span { class: "{class}", "{label}" }
     }
 }

@@ -7,6 +7,7 @@ pub mod button;
 pub mod demo_note;
 pub mod icons;
 pub mod nilai_chart;
+pub mod rencana_aksi;
 pub mod saran_card;
 pub mod siswa_card;
 pub mod status_badge;

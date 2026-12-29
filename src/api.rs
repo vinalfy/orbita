@@ -9,32 +9,65 @@ use serde::Deserialize;
 use serde_json::json;
 
 use crate::model::{
-    AbsensiSiswa, AppData, AuditLog, Jadwal, Konseling, ModeSesi, Nilai, Peran, Rapor,
-    RencanaPendampingan, Rujukan, SaranOrbit, SesiKelas, StatusAbsensi,
+    AbsensiSiswa, AgentResponse, AppData, AuditLog, Jadwal, Konseling, ModeSesi, Nilai, Peran,
+    Rapor, RencanaPendampingan, Rujukan, SaranOrbit, SesiKelas, StatusAbsensi,
 };
 
-pub const DEFAULT_SERVER_ANDROID: &str = "http://10.0.2.2:8787";
-pub const DEFAULT_SERVER_DESKTOP: &str = "http://127.0.0.1:8787";
+// GANTI dengan domain hosting Anda
+pub const DEFAULT_SERVER_URL: &str = "https://orbita.example.com";
 
 pub fn default_server_url() -> &'static str {
-    if cfg!(target_os = "android") {
-        DEFAULT_SERVER_ANDROID
-    } else {
-        DEFAULT_SERVER_DESKTOP
-    }
+    DEFAULT_SERVER_URL
 }
 
-/// Rapikan alamat server: tanpa spasi, ada skema http, tanpa garis miring di akhir.
-pub fn normalize_base(input: &str) -> String {
+fn host_diizinkan_http(host: &str) -> bool {
+    matches!(host, "127.0.0.1" | "localhost" | "10.0.2.2")
+}
+
+fn host_dari_authority(authority: &str) -> &str {
+    let tanpa_path = authority
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or("")
+        .trim();
+    if let Some(stripped) = tanpa_path.strip_prefix('[') {
+        return stripped.split(']').next().unwrap_or(stripped);
+    }
+    tanpa_path.split(':').next().unwrap_or(tanpa_path)
+}
+
+/// Normalisasi alamat server:
+/// - kosong -> default hosting HTTPS
+/// - tanpa skema -> dianggap https://
+/// - http:// hanya untuk 127.0.0.1, localhost, 10.0.2.2 (dev lokal)
+pub fn normalize_base(input: &str) -> Result<String, String> {
     let trimmed = input.trim().trim_end_matches('/');
     if trimmed.is_empty() {
-        return String::new();
+        return Ok(DEFAULT_SERVER_URL.to_string());
     }
-    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
-        trimmed.to_string()
-    } else {
-        format!("http://{trimmed}")
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("https://") {
+        let authority = &trimmed["https://".len()..];
+        if host_dari_authority(authority).is_empty() {
+            return Err("Alamat server belum lengkap.".into());
+        }
+        return Ok(trimmed.to_string());
     }
+    if lower.starts_with("http://") {
+        let authority = &trimmed["http://".len()..];
+        let host = host_dari_authority(authority).to_ascii_lowercase();
+        if host.is_empty() {
+            return Err("Alamat server belum lengkap.".into());
+        }
+        if !host_diizinkan_http(&host) {
+            return Err("Koneksi publik wajib HTTPS.".into());
+        }
+        return Ok(trimmed.to_string());
+    }
+    if trimmed.contains("://") {
+        return Err("Koneksi publik wajib HTTPS.".into());
+    }
+    Ok(format!("https://{trimmed}"))
 }
 
 #[derive(Clone, Debug, Deserialize, Default)]
@@ -170,7 +203,7 @@ async fn get_json<T: serde::de::DeserializeOwned>(
     path: &str,
     timeout: u64,
 ) -> Result<T, String> {
-    let base = normalize_base(base);
+    let base = normalize_base(base)?;
     let resp = client(timeout)
         .get(format!("{base}{path}"))
         .bearer_auth(token)
@@ -190,7 +223,7 @@ async fn post_json<B: serde::Serialize, T: serde::de::DeserializeOwned>(
     body: &B,
     timeout: u64,
 ) -> Result<T, String> {
-    let base = normalize_base(base);
+    let base = normalize_base(base)?;
     let resp = client(timeout)
         .post(format!("{base}{path}"))
         .bearer_auth(token)
@@ -205,10 +238,7 @@ async fn post_json<B: serde::Serialize, T: serde::de::DeserializeOwned>(
 }
 
 pub async fn login(base: &str, username: &str, pin: &str) -> Result<LoginRes, String> {
-    let base = normalize_base(base);
-    if base.is_empty() {
-        return Err("Alamat server belum diisi.".into());
-    }
+    let base = normalize_base(base)?;
     let resp = client(NORMAL_TIMEOUT)
         .post(format!("{base}/api/login"))
         .json(&json!({ "username": username, "pin": pin }))
@@ -222,7 +252,9 @@ pub async fn login(base: &str, username: &str, pin: &str) -> Result<LoginRes, St
 }
 
 pub async fn logout(base: &str, token: &str) {
-    let base = normalize_base(base);
+    let Ok(base) = normalize_base(base) else {
+        return;
+    };
     let _ = client(5)
         .post(format!("{base}/api/logout"))
         .bearer_auth(token)
@@ -388,7 +420,7 @@ async fn post_empty_with_body<B: serde::Serialize>(
     path: &str,
     body: &B,
 ) -> Result<(), String> {
-    let base = normalize_base(base);
+    let base = normalize_base(base)?;
     let resp = client(NORMAL_TIMEOUT)
         .post(format!("{base}{path}"))
         .bearer_auth(token)
@@ -476,6 +508,117 @@ pub async fn tanya_orbit(
 ) -> Result<TanyaOrbitRes, String> {
     let body = json!({ "pertanyaan": pertanyaan, "student_id": student_id });
     post_json(base, token, "/api/orbit/tanya", &body, AI_TIMEOUT).await
+}
+
+/// Panggilan agen bisa memakan beberapa iterasi tool-calling di server.
+const AGENT_TIMEOUT: u64 = 120;
+
+fn agent_error_message(status: u16) -> String {
+    match status {
+        503 => "AI belum dikonfigurasi. Hubungi admin untuk mengatur layanan AI.".to_string(),
+        429 => "Batas permintaan tercapai. Coba lagi nanti.".to_string(),
+        _ => "Permintaan Orbit Agent gagal diproses. Coba lagi.".to_string(),
+    }
+}
+
+async fn agent_json_response(resp: reqwest::Response) -> Result<AgentResponse, String> {
+    let status = resp.status();
+    if status.is_success() {
+        return read_json(resp).await;
+    }
+    let _ = resp.text().await;
+    Err(agent_error_message(status.as_u16()))
+}
+
+async fn agent_post(
+    base: &str,
+    token: &str,
+    path: &str,
+    body: &serde_json::Value,
+) -> Result<AgentResponse, String> {
+    let base = normalize_base(base)?;
+    let resp = client(AGENT_TIMEOUT)
+        .post(format!("{base}{path}"))
+        .bearer_auth(token)
+        .json(body)
+        .send()
+        .await
+        .map_err(|_| net_err(&base))?;
+    agent_json_response(resp).await
+}
+
+pub async fn agent_mulai(
+    base: &str,
+    token: &str,
+    perintah: &str,
+) -> Result<AgentResponse, String> {
+    let body = json!({ "perintah": perintah });
+    agent_post(base, token, "/api/orbit/agent", &body).await
+}
+
+pub async fn agent_status(
+    base: &str,
+    token: &str,
+    run_id: &str,
+) -> Result<AgentResponse, String> {
+    let base = normalize_base(base)?;
+    let resp = client(AGENT_TIMEOUT)
+        .get(format!("{base}/api/orbit/agent/{run_id}"))
+        .bearer_auth(token)
+        .send()
+        .await
+        .map_err(|_| net_err(&base))?;
+    agent_json_response(resp).await
+}
+
+pub async fn agent_setujui(
+    base: &str,
+    token: &str,
+    run_id: &str,
+    step_id: &str,
+) -> Result<AgentResponse, String> {
+    agent_post(
+        base,
+        token,
+        &format!("/api/orbit/agent/{run_id}/langkah/{step_id}/setujui"),
+        &json!({}),
+    )
+    .await
+}
+
+pub async fn agent_edit(
+    base: &str,
+    token: &str,
+    run_id: &str,
+    step_id: &str,
+    argumen: serde_json::Value,
+    alasan: &str,
+) -> Result<AgentResponse, String> {
+    let body = json!({ "argumen": argumen, "alasan": alasan });
+    agent_post(
+        base,
+        token,
+        &format!("/api/orbit/agent/{run_id}/langkah/{step_id}/edit"),
+        &body,
+    )
+    .await
+}
+
+pub async fn agent_tolak(
+    base: &str,
+    token: &str,
+    run_id: &str,
+    step_id: &str,
+    alasan: &str,
+) -> Result<AgentResponse, String> {
+    let body = json!({ "alasan": alasan });
+    agent_post(
+        base,
+        token,
+        &format!("/api/orbit/agent/{run_id}/langkah/{step_id}/tolak"),
+        &body,
+    )
+    .await
 }
 
 pub async fn ruang_bk(base: &str, token: &str) -> Result<RuangBkRes, String> {

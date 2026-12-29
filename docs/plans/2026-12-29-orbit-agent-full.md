@@ -83,16 +83,16 @@ rahasia di dashboard hosting.
 `src/components/rencana_aksi.rs` (baru), `src/screens/beranda.rs`,
 `src/screens/saran_orbit.rs`, `assets/main.css`, `DESIGN.md`, `Cargo.toml`,
 `android/AndroidManifest.xml`.
-- [ ] D1: tipe serde AgentRun/AgentLangkah/AgentPersetujuan/AgentResponse.
-- [ ] D2: `api.rs` agent_mulai/status/setujui/edit/tolak, pesan 503/429.
-- [ ] D3: state sinyal agen + refresh setelah aksi.
-- [ ] D4: komponen `rencana_aksi.rs` (langkah, badge Otomatis/Perlu Persetujuan,
+- [x] D1: tipe serde AgentRun/AgentLangkah/AgentPersetujuan/AgentResponse.
+- [x] D2: `api.rs` agent_mulai/status/setujui/edit/tolak, pesan 503/429.
+- [x] D3: state sinyal agen + refresh setelah aksi.
+- [x] D4: komponen `rencana_aksi.rs` (langkah, badge Otomatis/Perlu Persetujuan,
       disclosure data pendukung, tombol Setujui/Edit/Tolak, alasan wajib).
-- [ ] D5: input perintah di Kotak Orbit beranda; saran lama tetap berfungsi.
-- [ ] D6: URL default HTTPS placeholder, normalisasi HTTPS-only publik;
+- [x] D5: input perintah di Kotak Orbit beranda; saran lama tetap berfungsi.
+- [x] D6: URL default HTTPS placeholder, normalisasi HTTPS-only publik;
       `rustls-tls`; manifest tanpa cleartext.
-- [ ] D7: CSS token + DESIGN.md; cek 360px; tanpa em dash.
-- [ ] Commit tahap D (`feat(client): ...`).
+- [x] D7: CSS token + DESIGN.md; cek 360px; tanpa em dash.
+- [x] Commit tahap D (`feat(client): ...`).
 
 ## Tahap C - Hosting online & perangkat lain
 **Files:** `server/src/main.rs`, `Dockerfile`, `docker-compose.yml`,

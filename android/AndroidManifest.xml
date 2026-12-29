@@ -1,9 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
   Manifest khusus Orbita (dipakai lewat [application] android_manifest di Dioxus.toml).
-  Hanya INTERNET yang diminta, dan cleartext HTTP hanya untuk build debug/pratinjau
-  (server lokal di laptop: 10.0.2.2 di emulator atau IP Wi-Fi). Build rilis wajib
-  menghapus android:usesCleartextTraffic dan memakai HTTPS.
+  Hanya INTERNET yang diminta. Build rilis memakai HTTPS ke hosting; cleartext HTTP
+  tidak diaktifkan di manifest.
 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
@@ -14,8 +13,7 @@
         android:allowNativeHeapPointerTagging="false"
         android:label="@string/app_name"
         android:supportsRtl="true"
-        android:theme="@style/AppTheme"
-        android:usesCleartextTraffic="true">
+        android:theme="@style/AppTheme">
         <activity android:configChanges="orientation|screenLayout|screenSize|keyboardHidden"
             android:exported="true"
             android:label="@string/app_name"

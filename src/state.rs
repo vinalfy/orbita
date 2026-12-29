@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use dioxus::prelude::*;
 
 use crate::api::{self, BootstrapRes, LoginRes};
-use crate::model::{AppData, Jadwal, ModeSesi};
+use crate::model::{AgentResponse, AppData, Jadwal, ModeSesi};
 
 pub use crate::model::Peran;
 
@@ -151,6 +151,13 @@ pub struct AppState {
     pub data: Signal<AppData>,
     pub toast: Signal<Option<String>>,
     pub exit_hint: Signal<bool>,
+    /// Run Orbit Agent aktif (langkah, status, ringkasan, riwayat persetujuan).
+    pub agent: Signal<Option<AgentResponse>>,
+    /// Sedang memuat status atau memproses aksi agen.
+    pub agent_loading: Signal<bool>,
+    /// Sedang mengirim perintah baru ke agen.
+    pub agent_kirim: Signal<bool>,
+    pub agent_error: Signal<Option<String>>,
     last_root_back: Signal<Option<Instant>>,
 }
 
@@ -178,6 +185,10 @@ impl AppState {
             data: Signal::new(AppData::default()),
             toast: Signal::new(None),
             exit_hint: Signal::new(false),
+            agent: Signal::new(None),
+            agent_loading: Signal::new(false),
+            agent_kirim: Signal::new(false),
+            agent_error: Signal::new(None),
             last_root_back: Signal::new(None),
         }
     }
@@ -251,6 +262,7 @@ impl AppState {
         *self.filter_kelas.write() = None;
         *self.mode.write() = ModeSesi::Mengajar;
         *self.toast.write() = None;
+        self.reset_agent();
         self.reset_exit_hint();
         Ok(())
     }
@@ -291,7 +303,21 @@ impl AppState {
         *self.saran_terpilih.write() = None;
         *self.filter_kelas.write() = None;
         *self.toast.write() = None;
+        self.reset_agent();
         self.reset_exit_hint();
+    }
+
+    pub fn reset_agent(&mut self) {
+        *self.agent.write() = None;
+        *self.agent_loading.write() = false;
+        *self.agent_kirim.write() = false;
+        *self.agent_error.write() = None;
+    }
+
+    /// Simpan respons agen terbaru dan bersihkan galat aksi.
+    pub fn terapkan_agen(&mut self, res: AgentResponse) {
+        *self.agent.write() = Some(res);
+        *self.agent_error.write() = None;
     }
 
     fn reset_exit_hint(&mut self) {

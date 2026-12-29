@@ -33,22 +33,21 @@ pub fn Login() -> Element {
     let pin_now = pin.read().clone();
     let busy = *loading.read();
     let error_now = error.read().clone();
-    let can_submit = !busy
-        && !base_now.trim().is_empty()
-        && !user_now.trim().is_empty()
-        && !pin_now.is_empty();
+    let can_submit = !busy && !user_now.trim().is_empty() && !pin_now.is_empty();
 
     let mut submit = move || {
         if *loading.read() {
             return;
         }
-        let base_clean = api::normalize_base(&base.read());
+        let base_clean = match api::normalize_base(&base.read()) {
+            Ok(b) => b,
+            Err(e) => {
+                error.set(Some(e));
+                return;
+            }
+        };
         let user = username.read().trim().to_lowercase();
         let pin_clean = pin.read().trim().to_string();
-        if base_clean.is_empty() {
-            error.set(Some("Alamat server belum diisi.".into()));
-            return;
-        }
         if user.is_empty() {
             error.set(Some("Username belum diisi.".into()));
             return;
@@ -109,7 +108,7 @@ pub fn Login() -> Element {
                 div { class: "rp-main",
                     h1 { class: "rp-title", "Masuk" }
                     p { class: "rp-sub",
-                        "Masuk dengan akun sekolah. Server berjalan di laptop sekolah yang sama dengan perangkat ini."
+                        "Masuk dengan akun sekolah. Alamat server bisa diubah ke hosting sekolah."
                     }
 
                     form {
@@ -130,12 +129,12 @@ pub fn Login() -> Element {
                                 autocomplete: "off",
                                 autocapitalize: "off",
                                 spellcheck: "false",
-                                placeholder: "http://10.0.2.2:8787",
+                                placeholder: "https://orbita.example.com",
                                 value: "{base_now}",
                                 oninput: move |evt| base.set(evt.value()),
                             }
                             p { class: "field-help",
-                                "Emulator: http://10.0.2.2:8787. HP di Wi-Fi yang sama: http://IP-Wi-Fi-laptop:8787."
+                                "Isi alamat hosting HTTPS. Koneksi publik wajib HTTPS. Untuk pengembangan lokal, http:// hanya diizinkan untuk 127.0.0.1, localhost, atau 10.0.2.2."
                             }
                         }
 
