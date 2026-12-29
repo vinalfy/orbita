@@ -18,7 +18,7 @@ Env opsional:
 | `STARLORD_ADDR` | Alamat bind (default `0.0.0.0:8787`) |
 | `STARLORD_DB` | Path file SQLite (default `server/starlord.db`) |
 | `ANTHROPIC_API_KEY` | Kunci Claude API untuk fitur AI. Tidak pernah dikirim ke APK, git, atau log. |
-| `ANTHROPIC_MODEL` | Override model Claude (default mengikuti dokumentasi resmi) |
+| `ANTHROPIC_MODEL` | ID model Claude resmi, misalnya dari halaman Models overview di dokumentasi Claude Platform. Default kosong (ID belum terverifikasi), jadi fitur AI baru aktif setelah env ini diisi. |
 
 ## Akun contoh
 

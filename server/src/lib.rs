@@ -465,6 +465,11 @@ async fn run_ai(state: Arc<AppState>, session: Session, student_id: String, kind
             "AI belum dikonfigurasi: set ANTHROPIC_API_KEY di server lalu jalankan ulang server.",
         )
     })?;
+    if state.model.trim().is_empty() {
+        return Err(ApiError::service_unavailable(
+            "AI belum dikonfigurasi: set ANTHROPIC_MODEL di server (ID model Claude resmi) lalu jalankan ulang server.",
+        ));
+    }
     let context = {
         let conn = state.db.lock().unwrap();
         ai::context_for(&conn, &student_id).map_err(ApiError::not_found)?
