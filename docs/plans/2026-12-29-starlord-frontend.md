@@ -1,143 +1,111 @@
-# STARLORD Frontend Implementation Plan
+# STARLORD Frontend Implementation Plan (Android)
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Bangun UI desktop STARLORD (Rust + Dioxus 0.7) untuk staf sekolah — tiga peran (guru/wali/BK), dashboard "perlu perhatian hari ini", catatan siswa terpusat, dan catatan konseling yang tersembunyi bagi non-BK — seluruhnya dengan data dummy.
+**Goal:** Bangun UI Android STARLORD (Rust + Dioxus 0.7) untuk staf sekolah — tiga peran (guru/wali/BK), dashboard "perlu perhatian hari ini", catatan siswa terpusat, dan catatan konseling yang tersembunyi bagi non-BK — seluruhnya dengan data dummy. Desktop hanya pratinjau development.
 
-**Architecture:** Satu binary Dioxus desktop. `main.rs` memanggil `dioxus::launch(App)`; `App` menyediakan konteks state (peran, tema, data dummy) via `use_context_provider` dan merender shell (sidebar + topbar + area layar). Navigasi memakai enum `Screen` + `Signal`, bukan router. Styling dari satu `assets/main.css` berisi design tokens (CSS variables) untuk tema terang/gelap.
+**Architecture:** Satu codebase, dua fitur Cargo (`desktop` untuk pratinjau, `mobile` untuk target). `main.rs` memanggil `dioxus::launch(App)`; `App` menyediakan konteks state (peran, tema, data dummy, back-stack) via `use_context_provider` dan merender shell mobile (top app bar + bottom nav + FAB + area layar). Navigasi memakai enum `Screen` + back-stack (`Vec<Screen>`) + flag bottom-sheet, **tanpa router**. Back button Android lewat `MainActivity.kt` custom + JNI bridge → `go_back()`. Styling dari satu `assets/main.css` berisi design tokens (CSS variables) untuk tema terang/gelap + safe-area.
 
-**Tech Stack:** Rust (edition 2021), Dioxus 0.7 (`dioxus` crate feature `desktop`), CSS biasa + CSS variables, Segoe UI.
+**Tech Stack:** Rust (edition 2021), Dioxus 0.7 (`dioxus` feature `mobile` + `desktop`), CSS biasa + CSS variables, font Roboto.
 
 **Spec:** [`DESIGN.md`](../DESIGN.md)
+
+## Prasyarat: Android toolchain (sebelum Task 1)
+
+Dilakukan setelah persetujuan user. Yang **sudah ada**: Android Studio + JBR, SDK (platforms android-36/37, build-tools 35/36, platform-tools, emulator, system-image android-37, AVD "Medium_Phone"). Yang **kurang**:
+
+- [ ] **P1. Env vars** (user-level): `JAVA_HOME` → `C:\Program Files\Android\Android Studio\jbr`; `ANDROID_HOME` → `%LOCALAPPDATA%\Android\Sdk`; `NDK_HOME` → `%LOCALAPPDATA%\Android\Sdk\ndk\<versi>` (setelah NDK); PATH += `platform-tools`, `emulator`.
+- [ ] **P2. Rust Android targets**: `rustup target add aarch64-linux-android armv7-linux-androideabi i686-linux-android x86_64-linux-android`.
+- [ ] **P3. NDK + CMake**: instal via Android Studio SDK Manager (GUI, jalur yang direkomendasikan Dioxus) ATAU cmdline-tools + `sdkmanager "ndk;…" "cmake;…"`.
+- [ ] **P4. Verifikasi**: `adb devices`, `emulator -list-avds`, `rustup target list --installed`.
+
+> Catatan JDK: JDK sistem adalah 27 (terlalu baru untuk Gradle/AGP) — pakai JBR bawaan Android Studio sebagai `JAVA_HOME`.
 
 ## Global Constraints
 
 - Dioxus **0.7**; entry `dioxus::launch(App)`; komponen `#[component] fn F() -> Element`.
-- Navigasi **tanpa** `dioxus-router` — gunakan enum `Screen` + `Signal`.
+- Fitur Cargo: `desktop = ["dioxus/desktop"]`, `mobile = ["dioxus/mobile"]`; `dx serve --android` memakai `mobile`.
+- Navigasi **tanpa** `dioxus-router` — enum `Screen` + back-stack (`Vec<Screen>`) + flag sheet.
 - CSS global via `static MAIN_CSS: Asset = asset!("/assets/main.css")` + `document::Stylesheet { href: MAIN_CSS }`.
 - Semua file hanya di dalam `Documents/STARLORD`.
 - Data dummy; **tidak ada** nama/data siswa asli.
-- Catatan konseling: **hanya BK** yang membaca isi/topik/cuplikan; non-BK hanya lihat "Ada catatan konseling (rahasia)" — di detail siswa, pencarian, dan daftar perlu-perhatian.
-- Ganti peran → kembali ke layar Hari Ini peran itu.
-- Kontras teks **≥ 4.5:1** di kedua tema; status selalu punya ikon + teks.
+- Catatan konseling: **hanya BK** membaca isi/topik/cuplikan; non-BK hanya lihat "Ada catatan konseling (rahasia)".
+- Ganti peran → kembali ke Hari Ini peran itu; reset back-stack & selected id.
+- Kontras teks **≥ 4.5:1** kedua tema; status selalu ikon + teks.
 - Teks aksen: terang `#4451C9`/teks putih, gelap `#7B8CFF`/teks `#1A1D29`.
-- Hormati `prefers-reduced-motion: reduce`.
+- Tap target **≥ 48dp**; tidak ada interaksi yang bergantung hover.
+- Hormati `prefers-reduced-motion: reduce`; hormati safe-area.
 
 ## Review Focus
 
-1. **Kebocoran catatan konseling ke non-BK** — semua jalur (detail siswa, pencarian, daftar perlu-perhatian, detail kasus) hanya menampilkan placeholder, bukan isi/topik/cuplikan.
-2. **Ganti peran meninggalkan tampilan lama** — harus kembali ke Hari Ini peran baru; detail siswa/kasus yang dibuka sebelum ganti peran tidak boleh "menempel".
-3. **Kontras kedua tema** — teks-muted dan status di tema gelap dan terang harus ≥ 4.5:1; teks di atas aksen sesuai aturan (putih di terang, gelap di gelap).
-4. **Keyboard & focus** — semua kontrol interaktif (sidebar, tombol, modal, pencarian, tombol "Buka WhatsApp") bisa diakses dan focus-nya terlihat.
-5. **Resize window kecil** — sidebar/topbar/konten tidak overflow/terpotong.
+1. **Kebocoran catatan konseling ke non-BK** — detail siswa, pencarian, daftar perlu-perhatian, detail kasus: hanya placeholder, bukan isi/topik/cuplikan.
+2. **Ganti peran meninggalkan tampilan lama** — kembali ke Hari Ini peran baru; reset `selected_student`/`selected_kasus`/back-stack.
+3. **Back button & back-stack** — sheet tertutup dulu, lalu pop layar, lalu "tekan lagi untuk keluar"; tidak minimize/tutup app saat ada layar yang bisa kembali.
+4. **Kontras kedua tema** — teks-muted & status ≥ 4.5:1; teks di atas aksen sesuai aturan.
+5. **Tap target & safe area** — kontrol ≥ 48dp; bottom nav tidak menutup konten; status/gesture bar dihormati; tombol Simpan sheet terlihat saat keyboard muncul.
 
 ---
 
-### Task 1: Scaffold & shell minimal
+### Task 1: Scaffold desktop + mobile, buktikan keduanya jalan
 
 **Files:**
-- Create: `Cargo.toml`, `Dioxus.toml`, `.gitignore`, `src/main.rs`, `assets/main.css`
-- Create (init): repo git di `Documents/STARLORD`
+- Modify: `Cargo.toml` (fitur `desktop` + `mobile`), `src/main.rs`
+- Create: `Dioxus.toml` (minimal: `[application] name`, `[bundle] identifier`), `.gitignore` (sudah ada)
 
 **Interfaces:**
-- Produces: `fn main()` yang memanggil `dioxus::launch(App)`; `App` menampilkan teks placeholder; aset CSS terpasang dan termuat.
+- Produces: `fn main()` → `dioxus::launch(App)`; `App` menampilkan teks placeholder; CSS termuat; `dx serve --desktop` DAN `dx serve --android` keduanya menampilkan app.
 
-- [ ] **Step 1: Init git + tulis file scaffold**
-
-`cargo init` (atau tulis manual) dengan `Cargo.toml`:
+- [ ] **Step 1: `Cargo.toml` dua fitur**
 
 ```toml
-[package]
-name = "starlord"
-version = "0.1.0"
-edition = "2021"
-
-[dependencies]
-dioxus = { version = "0.7", features = ["desktop"] }
-
 [features]
 default = ["desktop"]
 desktop = ["dioxus/desktop"]
+mobile = ["dioxus/mobile"]
 ```
 
-`.gitignore` berisi `/target`. `Dioxus.toml` minimal (default).
+- [ ] **Step 2: `Dioxus.toml` minimal** (name, `[bundle] identifier = "dev.starlord.app"`, `asset_dir = "assets"`).
 
-`src/main.rs`:
+- [ ] **Step 3: `src/main.rs`** (dari scaffold Task sebelumnya; tetap `dioxus::launch(App)`).
 
-```rust
-use dioxus::prelude::*;
+- [ ] **Step 4: Verifikasi desktop**
 
-fn main() {
-    dioxus::launch(App);
-}
+Run: `cargo build`
+Expected: exit 0.
 
-#[component]
-fn App() -> Element {
-    rsx! { "STARLORD" }
-}
-```
+- [ ] **Step 5: Verifikasi Android** (setelah prasyarat P1–P4)
 
-- [ ] **Step 2: Pasang CSS yang sudah termuat**
-
-Tambahkan di `main.rs`:
-
-```rust
-static MAIN_CSS: Asset = asset!("/assets/main.css");
-```
-
-dan render `document::Stylesheet { href: MAIN_CSS }` di root. `assets/main.css` berisi reset minimal (box-sizing, margin 0, `font-family: "Segoe UI", system-ui, sans-serif`) sehingga terlihat termuat.
-
-- [ ] **Step 3: Verifikasi build**
-
-Run: `cargo check`
-Expected: exit 0, tidak ada error.
-
-- [ ] **Step 4: Jalankan & cek jendela**
-
-Run: `cargo run`
-Expected: jendela desktop terbuka menampilkan "STARLORD".
-
-- [ ] **Step 5: Commit**
-
-```bash
-git add -A && git commit -m "chore: scaffold Dioxus desktop app"
-```
-
----
-
-### Task 2: Design tokens (CSS)
-
-**Files:**
-- Create: `assets/main.css` (token + reset + typography + focus + reduced-motion baseline)
-
-**Interfaces:**
-- Produces: CSS variables `.app` (light) dan `.app[data-theme="dark"]` sesuai DESIGN.md; utilitas `.num` (tabular-nums); gaya focus-visible global; blok `@media (prefers-reduced-motion: reduce)`.
-
-- [ ] **Step 1: Tulis token & reset di `assets/main.css`**
-
-Definisikan semua token dari DESIGN.md (bg, surface, surface-2, border, text, text-muted, accent, accent-hover, accent-contrast, danger/warning/success/info/neutral, focus-ring, radius, radius-lg) untuk `.app` dan `.app[data-theme="dark"]`. Reset box-sizing, margin, tinggi penuh.
-
-- [ ] **Step 2: Typography & focus baseline**
-
-Font Segoe UI, skala ukuran, line-height, `.num { font-variant-numeric: tabular-nums }`, dan `:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px }`.
-
-- [ ] **Step 3: Reduced-motion baseline**
-
-`@media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }`.
-
-- [ ] **Step 4: Verifikasi kontras token (skrip)**
-
-Hitung rasio kontras WCAG untuk pasangan berikut dan pastikan ≥ 4.5:1: `--text`/`--bg`, `--text-muted`/`--surface`, `--text-muted`/`--bg`, `--accent-contrast`/`--accent` (kedua tema), dan setiap status text/tint (kedua tema). Catat hasilnya.
-
-- [ ] **Step 5: `cargo run` + cek termuat**
-
-Run: `cargo run`
-Expected: aplikasi tampil memakai token (background/border sesuai tema terang).
+Run: `dx serve --android`
+Expected: app kosong tampil di emulator `Medium_Phone` (AVD aktif). Bila gagal → systematic-debugging.
 
 - [ ] **Step 6: Commit**
 
 ```bash
-git add -A && git commit -m "feat: design tokens and base styles"
+git add -A && git commit -m "chore: scaffold desktop + android targets"
+```
+
+---
+
+### Task 2: Design tokens (CSS, mobile)
+
+**Files:**
+- Create: `assets/main.css` (token + reset + typography + safe-area + tap target + reduced-motion)
+
+**Interfaces:**
+- Produces: CSS variables `.app` (light) & `.app[data-theme="dark"]` (sesuai DESIGN.md); `.num`; `:focus-visible`; `@media (prefers-reduced-motion: reduce)`; util safe-area `--sat`/`--sab`; baseline tap target.
+
+- [ ] **Step 1: Token & reset** (semua token DESIGN.md; `.app` light + `.app[data-theme="dark"]`; reset box-sizing/margin; `height: 100%`).
+
+- [ ] **Step 2: Typography & safe-area** (Roboto; skala mobile; `.num`; `--sat: env(safe-area-inset-top)`, `--sab: env(safe-area-inset-bottom)`; `:focus-visible`).
+
+- [ ] **Step 3: Reduced-motion baseline**.
+
+- [ ] **Step 4: Kontras token (skrip)** — hitung WCAG semua pasangan (kedua tema), pastikan ≥ 4.5:1; catat hasil.
+
+- [ ] **Step 5: Commit**
+
+```bash
+git add -A && git commit -m "feat: design tokens and mobile base styles"
 ```
 
 ---
@@ -145,23 +113,12 @@ git add -A && git commit -m "feat: design tokens and base styles"
 ### Task 3: Domain model & dummy data
 
 **Files:**
-- Create: `src/model.rs`
+- Create: `src/model.rs` (identik dengan versi desktop; sudah ada — pastikan tetap)
 
 **Interfaces:**
-- Produces: struct `Student`, `Kejadian`, `TindakLanjut`, `Konseling`, `Kasus`, `Absensi`, `KontakOrangTua`, dan `AppData` (semua `#[derive(Clone, PartialEq)]`, id `String`); `impl AppData::dummy() -> AppData` berisi 2–3 kelas, ~20+ siswa dummy (nama fiktif), kejadian, tindak lanjut, konseling, kasus, absensi, kontak yang saling konsisten dengan `student_id`/`siswa`.
+- Produces: `Student`, `Kejadian`, `TindakLanjut`, `Konseling`, `Kasus`, `Absensi`, `KontakOrangTua`, `AppData`, `AppData::dummy()`.
 
-- [ ] **Step 1: Tulis `src/model.rs`**
-
-Buat struct domain persis mengikuti DESIGN.md "Data model (dummy)". Semua id `String`, waktu/tanggal string biasa.
-
-- [ ] **Step 2: Tulis `AppData::dummy()`**
-
-Data konsisten: setiap `student_id` yang dirujuk ada di `students`; beberapa siswa punya kejadian/perlu-tindak-lanjut/konseling/kasus/absensi buruk sehingga dashboard "perlu perhatian" punya isi.
-
-- [ ] **Step 3: `cargo check`**
-
-Run: `cargo check`
-Expected: exit 0.
+- [ ] **Step 1–3:** (sama dengan rencana desktop) tulis model, `dummy()`, `cargo check`.
 
 - [ ] **Step 4: Commit**
 
@@ -171,7 +128,7 @@ git add -A && git commit -m "feat: domain model and dummy data"
 
 ---
 
-### Task 4: App state, context & shell layout
+### Task 4: App state, context, back-stack & mobile shell
 
 **Files:**
 - Create: `src/state.rs`, `src/app.rs`
@@ -180,65 +137,48 @@ git add -A && git commit -m "feat: domain model and dummy data"
 **Interfaces:**
 - Consumes: `model::AppData`.
 - Produces:
-  - `pub enum Role { GuruMapel, WaliKelas, Bk }` (Copy, PartialEq, Eq), `pub enum Theme { Light, Dark }`, `pub enum Screen { RolePicker, HariIni, Siswa, SiswaDetail, KelasSaya, Kasus, KasusDetail }`.
-  - `pub struct AppState { role: Signal<Option<Role>>, theme: Signal<Theme>, screen: Signal<Screen>, selected_student: Signal<Option<String>>, selected_kasus: Signal<Option<String>>, data: Signal<AppData> }`.
-  - `pub fn use_app_state() -> AppState` (akses `use_context`), `pub fn can_read_konseling(role: Option<Role>) -> bool` (true hanya `Bk`), dan provider `AppShell` yang memanggil `use_context_provider`.
-  - `App` merender `.app` root `div` dengan `data-theme` sesuai state, `AppShell` provider, lalu `RolePicker` atau shell (sidebar + topbar + layar sesuai `screen()`).
+  - `pub enum Role { GuruMapel, WaliKelas, Bk }` (Copy/PartialEq/Eq), `pub enum Theme { Light, Dark }`, `pub enum Screen { RolePicker, HariIni, Siswa, SiswaDetail, KelasSaya, Kasus, KasusDetail }`.
+  - `pub struct AppState { role, theme, screen, back: Signal<Vec<Screen>>, sheet_open: Signal<bool>, selected_student: Signal<Option<String>>, selected_kasus: Signal<Option<String>>, data: Signal<AppData> }`.
+  - `pub fn use_app_state() -> AppState`, `pub fn can_read_konseling(role) -> bool` (true hanya `Bk`).
+  - `pub fn navigate(s: Screen)` (push ke `back`), `pub fn go_back()` (tutup sheet → pop back → selain itu no-op; exit ditangani bridge), `pub fn switch_role(r: Role)` (role + `screen=HariIni` + reset `back`/selected).
+  - `AppShell` provider; `App` root `.app[data-theme]` → `RolePicker` atau shell (`TopBar` + area layar + `BottomNav` + `Fab`).
 
-- [ ] **Step 1: Tulis `src/state.rs`**
+- [ ] **Step 1: `state.rs`** (enum, `AppState`, `use_app_state`, `can_read_konseling`, `navigate`, `go_back`, `switch_role`).
 
-Implementasikan enum, `AppState`, `use_app_state`, `can_read_konseling`. `AppShell` membuat signal (role `None` awal, theme `Light`, screen `RolePicker`, data `AppData::dummy()`), lalu `use_context_provider(AppState { .. })` membungkus `children`.
+- [ ] **Step 2: `app.rs`** (root `.app` + `data-theme`; render `RolePicker` bila `role` None; selain itu shell mobile; area layar `match screen()`; detail = tanpa bottom nav, dengan back arrow).
 
-- [ ] **Step 2: Tulis `src/app.rs` (layout shell)**
+- [ ] **Step 3: Stub `TopBar`/`BottomNav`/`Fab`/layar** agar compile.
 
-Root `div` kelas `app` + atribut `data-theme` (`"dark"`/`"light"`). Jika `role()` `None` → render `RolePicker`; selain itu render `Sidebar` + konten: `Topbar` + area layar di dalam `.app-body`. Root `App` di `main.rs` menjadi thin: `document::Stylesheet` + `AppShell { App }` (atau `App` langsung).
-
-- [ ] **Step 3: Stub layar agar bisa compile**
-
-`Sidebar`/`Topbar`/`RolePicker`/layar cukup `rsx! { "..." }` placeholder dulu. `Area` memilih layar via `match state.screen()`.
-
-- [ ] **Step 4: `cargo check`**
-
-Run: `cargo check`
-Expected: exit 0.
-
-- [ ] **Step 5: Commit**
+- [ ] **Step 4: `cargo check`; commit.**
 
 ```bash
-git add -A && git commit -m "feat: app state, context and shell layout"
+git add -A && git commit -m "feat: app state, back-stack and mobile shell"
 ```
 
 ---
 
-### Task 5: Base components
+### Task 5: Base components (mobile)
 
 **Files:**
-- Create: `src/components/mod.rs`, `src/components/icons.rs`, `src/components/button.rs`, `src/components/badge.rs`, `src/components/avatar.rs`, `src/components/modal.rs`, `src/components/student_row.rs`
+- Create: `src/components/mod.rs`, `icons.rs`, `button.rs`, `badge.rs`, `avatar.rs`, `bottom_sheet.rs`, `student_row.rs`, `app_bar.rs`
 
 **Interfaces:**
-- Consumes: `model` (Student), `state` (theme/token hanya via CSS kelas).
+- Consumes: `model`, `state` (via CSS kelas).
 - Produces:
-  - `icons.rs`: `pub fn Icon(name: &'static str) -> Element` (inline SVG kecil; nama: `warning`, `refresh`, `check`, `calendar`, `chat`, `shield`, `search`, `close`, `arrow`, `phone`; ukuran lewat prop `size`).
-  - `button.rs`: `pub fn Button(variant: &'static str, disabled: bool, on_click: EventHandler<MouseEvent>, children: Element) -> Element` (variant: `primary`, `ghost`, `danger`).
-  - `badge.rs`: `pub fn Badge(status: &'static str, children: Element) -> Element` (status → warna status + ikon default dari jenisnya).
-  - `avatar.rs`: `pub fn Avatar(name: String) -> Element` (inisial, warna deterministik dari hash nama).
-  - `modal.rs`: `pub fn Modal(open: bool, title: String, on_close: EventHandler<MouseEvent>, children: Element) -> Element` + backdrop.
-  - `student_row.rs`: `pub fn StudentRow(student: Student, on_select: EventHandler<String>) -> Element` (klik → `on_select(student.id)`).
+  - `icons.rs`: `pub fn Icon(name: &'static str, size: u32) -> Element` (inline SVG 24×24, `currentColor`; nama: warning, refresh, check, calendar, chat, shield, search, close, back, plus, phone, user, sun, moon).
+  - `button.rs`: `pub fn Button(variant: &'static str, disabled: bool, full_width: bool, on_click: EventHandler<MouseEvent>, children: Element) -> Element` (variant: primary/ghost/danger; tinggi min 48dp).
+  - `badge.rs`: `pub fn Badge(status: &'static str, children: Element) -> Element`.
+  - `avatar.rs`: `pub fn Avatar(name: String, size: u32) -> Element`.
+  - `bottom_sheet.rs`: `pub fn BottomSheet(open: bool, title: String, on_close: EventHandler<MouseEvent>, children: Element, footer: Element) -> Element` (slide+fade, backdrop, footer di luar scroll agar Simpan terlihat saat keyboard).
+  - `student_row.rs`: `pub fn StudentRow(student: Student, on_select: EventHandler<String>) -> Element` (tinggi ≥ 48dp).
+  - `app_bar.rs`: `pub fn AppBar(title: String, on_back: Option<EventHandler<MouseEvent>>, children: Element) -> Element`.
 
-- [ ] **Step 1: `icons.rs`** (inline SVG `viewBox 0 0 24 24`, `fill=currentColor`).
+- [ ] **Step 1–4:** implementasikan tiap komponen + gaya dasarnya di `main.css`.
 
-- [ ] **Step 2: `button.rs`, `badge.rs`, `avatar.rs`** sesuai wrapper di atas.
-
-- [ ] **Step 3: `modal.rs`** dengan backdrop (klik backdrop = close, Esc = close, fokus ke konten, `role="dialog"`).
-
-- [ ] **Step 4: `student_row.rs` + gaya dasar di `main.css`**.
-
-- [ ] **Step 5: `cargo check` + render uji di satu layar** (tempel beberapa komponen di `HariIni` sementara).
-
-- [ ] **Step 6: Commit**
+- [ ] **Step 5: `cargo check` + render uji di satu layar; commit.**
 
 ```bash
-git add -A && git commit -m "feat: base UI components"
+git add -A && git commit -m "feat: mobile base components"
 ```
 
 ---
@@ -247,26 +187,22 @@ git add -A && git commit -m "feat: base UI components"
 
 **Files:**
 - Create: `src/screens/mod.rs`, `src/screens/role_picker.rs`
-- Modify: `src/components/sidebar.rs`, `src/components/topbar.rs`
+- Modify: `src/components/app_bar.rs` (menu profil), `src/components/bottom_nav.rs`
 
 **Interfaces:**
-- Consumes: `state::{AppState, use_app_state, Role, Screen}`.
+- Consumes: `state::{AppState, use_app_state, Role, Screen, switch_role}`.
 - Produces:
-  - `role_picker.rs`: `pub fn RolePicker() -> Element` (3 kartu peran; klik → `role.set(Some(r)); screen.set(Screen::HariIni)`).
-  - `sidebar.rs`: `pub fn Sidebar() -> Element` — item menu sesuai peran (Guru: Hari Ini, Siswa; Wali: + Kelas Saya; BK: Hari Ini, Kasus, Siswa); item aktif mengikuti `screen()`.
-  - `topbar.rs`: `pub fn Topbar() -> Element` — tombol "Catat kejadian" (placeholder), tombol pencarian, menu profil berisi ganti tema (Terang/Gelap) dan **Ganti peran → `role.set(Some(r)); screen.set(Screen::HariIni)`**.
+  - `role_picker.rs`: `pub fn RolePicker() -> Element` (3 kartu besar; tap → `switch_role(r)`).
+  - `bottom_nav.rs`: `pub fn BottomNav() -> Element` (item sesuai peran; aktif mengikuti `screen()`).
+  - Profil di app bar: ganti tema (Terang/Gelap) + **Ganti peran → `switch_role(r)`**.
 
-- [ ] **Step 1: `RolePicker` + peta menu per peran** (fungsi `menu_for(role) -> Vec<(Screen, &'static str)>`).
+- [ ] **Step 1: `RolePicker` + `menu_for(role) -> Vec<(Screen, &'static str)>`**.
 
-- [ ] **Step 2: Interaksi Sidebar** (klik → `screen.set(s)`; state aktif divalidasi).
+- [ ] **Step 2: `BottomNav`** (tap → `navigate(screen)`; `aria-current` pada item aktif).
 
-- [ ] **Step 3: Topbar + menu profil** (toggle tema = `theme.toggle()` di `AppState`; ganti peran mengembalikan ke Hari Ini).
+- [ ] **Step 3: menu profil (ganti tema + ganti peran)** — Review Focus #2 (reset back-stack & selected).
 
-**Review Focus #2:** pada Step ini pastikan ganti peran selalu `screen.set(HariIni)` dan `selected_student`/`selected_kasus` di-reset ke `None`.
-
-- [ ] **Step 4: `cargo run`, cek perpindahan peran & tema.**
-
-- [ ] **Step 5: Commit**
+- [ ] **Step 4: `cargo run` (desktop) + `dx serve --android`; cek ganti peran & tema; commit.**
 
 ```bash
 git add -A && git commit -m "feat: role picker and role switching"
@@ -274,33 +210,33 @@ git add -A && git commit -m "feat: role picker and role switching"
 
 ---
 
-### Task 7: Guru — Hari Ini, Siswa, Detail Siswa, Catat kejadian
+### Task 7: Guru — Hari Ini, Siswa, Detail Siswa, Catat kejadian (bottom sheet)
 
 **Files:**
-- Create: `src/screens/hari_ini.rs`, `src/screens/siswa.rs`, `src/screens/siswa_detail.rs`, `src/components/attention.rs`, `src/components/kejadian_form.rs`
+- Create: `src/screens/hari_ini.rs`, `src/screens/siswa.rs`, `src/screens/siswa_detail.rs`, `src/components/attention.rs`, `src/components/kejadian_sheet.rs`
 
 **Interfaces:**
-- Consumes: `model`, `state` (peran, data, `selected_student`).
+- Consumes: `model`, `state` (peran, data, `selected_student`, `sheet_open`).
 - Produces:
-  - `attention.rs`: `pub fn AttentionList() -> Element` — item dikelompokkan per alasan (sering tidak hadir / pelanggaran baru / janji konseling / tindak lanjut belum selesai), tiap item `Badge` + ikon + nama siswa; jika alasan "konseling" dan bukan BK → label "Ada catatan konseling (rahasia)".
-  - `kejadian_form.rs`: `pub fn KejadianForm(open: bool, prefill_student: Option<String>, on_close: EventHandler<MouseEvent>) -> Element` — kolom siswa (cari nama), jenis, catatan singkat, checkbox perlu tindak lanjut; waktu & pencatat otomatis (isi tetap); submit menutup modal (dummy — belum menulis ke data sesungguhnya, boleh menambahkan ke `data` di memori untuk demo).
-  - `siswa.rs`: `pub fn SiswaList(on_select_student: EventHandler<String>) -> Element` (menampilkan `StudentRow` untuk siswa sesuai peran).
-  - `siswa_detail.rs`: `pub fn SiswaDetail() -> Element` — riwayat utuh (kejadian, absensi, tindak lanjut, kontak) + tombol "Catat kejadian" (buka modal dengan siswa terpilih); bagian konseling tergantung `can_read_konseling`.
+  - `attention.rs`: `pub fn AttentionList() -> Element` — item dikelompokkan per alasan (sering tidak hadir / pelanggaran baru / janji konseling / tindak lanjut belum selesai), tiap item `Badge` + ikon + nama; jika alasan "konseling" dan bukan BK → "Ada catatan konseling (rahasia)".
+  - `kejadian_sheet.rs`: `pub fn KejadianSheet() -> Element` — `BottomSheet` berisi siswa (cari nama), jenis, catatan, perlu tindak lanjut; footer tombol Simpan (tetap terlihat saat keyboard); submit → tutup sheet (+ tambah ke `data` untuk demo).
+  - `siswa.rs`: `pub fn SiswaList() -> Element` (kartu/baris; tap → `navigate(SiswaDetail)` + set `selected_student`).
+  - `siswa_detail.rs`: `pub fn SiswaDetail() -> Element` — layar penuh: riwayat utuh (kejadian, absensi, tindak lanjut, kontak) + tombol "Catat kejadian" (buka sheet dgn siswa terpilih); konseling tergantung `can_read_konseling`.
 
-- [ ] **Step 1: `AttentionList`** (Review Focus #1 — gating konseling dimulai di sini).
+- [ ] **Step 1: `AttentionList`** (Review Focus #1 dimulai).
 
-- [ ] **Step 2: `HariIni`** (render `AttentionList`; header "Perlu perhatian hari ini").
+- [ ] **Step 2: `HariIni`** (render `AttentionList`).
 
-- [ ] **Step 3: `SiswaList` + `Sidebar` navigasi ke `Siswa`/`SiswaDetail`.**
+- [ ] **Step 3: `SiswaList` → detail**.
 
 - [ ] **Step 4: `SiswaDetail`** (riwayat utuh + gating konseling).
 
-- [ ] **Step 5: `KejadianForm` + tombol topbar & tombol dari detail.**
+- [ ] **Step 5: `KejadianSheet` + FAB + tombol dari detail.**
 
-- [ ] **Step 6: `cargo run` + `cargo check`; commit.**
+- [ ] **Step 6: `cargo check` + run; commit.**
 
 ```bash
-git add -A && git commit -m "feat: guru screens and incident form"
+git add -A && git commit -m "feat: guru screens and incident bottom sheet"
 ```
 
 ---
@@ -308,23 +244,19 @@ git add -A && git commit -m "feat: guru screens and incident form"
 ### Task 8: Wali — Kelas Saya & Hubungi orang tua
 
 **Files:**
-- Create: `src/screens/kelas_saya.rs`, `src/components/wa_preview.rs`
+- Create: `src/screens/kelas_saya.rs`, `src/components/wa_sheet.rs`
 - Modify: `src/screens/siswa_detail.rs`
 
 **Interfaces:**
 - Consumes: `model::KontakOrangTua`, `state`.
 - Produces:
-  - `kelas_saya.rs`: `pub fn KelasSaya() -> Element` — ringkasan kelas (statistik absensi/pelanggaran `tabular-nums`, daftar siswa) untuk kelas wali.
-  - `wa_preview.rs`: `pub fn WaPreview(open: bool, siswa: Student, kontak: KontakOrangTua, on_close: EventHandler<MouseEvent>) -> Element` — kontak dummy + tombol "Buka WhatsApp" yang hanya menampilkan pratinjau pesan (inline), tidak membuka apa pun.
-  - `siswa_detail.rs`: tombol "Hubungi orang tua" (khusus Wali) → buka `WaPreview`.
+  - `kelas_saya.rs`: `pub fn KelasSaya() -> Element` — ringkasan kelas (statistik absensi/pelanggaran `tabular-nums`, kartu ringkas, daftar siswa) untuk kelas wali.
+  - `wa_sheet.rs`: `pub fn WaSheet(open: bool, siswa: Student, kontak: KontakOrangTua, on_close: EventHandler<MouseEvent>) -> Element` — kontak dummy + tombol "Buka WhatsApp" (hanya pratinjau pesan inline).
+  - `siswa_detail.rs`: tombol "Hubungi orang tua" (khusus Wali) → buka `WaSheet`.
 
-- [ ] **Step 1: `KelasSaya`** (ringkasan + daftar siswa; angka `tabular-nums`).
+- [ ] **Step 1: `KelasSaya`**. **Step 2: `WaSheet`**. **Step 3: tautkan tombol** (Wali).
 
-- [ ] **Step 2: `WaPreview`** (pratinjau pesan, tanpa aksi riil; tutup tombol/Esc/backdrop).
-
-- [ ] **Step 3: tautkan tombol "Hubungi orang tua" di `SiswaDetail`** (hanya peran Wali).
-
-- [ ] **Step 4: `cargo run` + `cargo check`; commit.**
+- [ ] **Step 4: `cargo check` + run; commit.**
 
 ```bash
 git add -A && git commit -m "feat: homeroom class summary and parent contact"
@@ -336,21 +268,18 @@ git add -A && git commit -m "feat: homeroom class summary and parent contact"
 
 **Files:**
 - Create: `src/screens/kasus.rs`, `src/screens/kasus_detail.rs`
+- Modify: `src/screens/siswa_detail.rs`
 
 **Interfaces:**
 - Consumes: `model::{Kasus, Konseling, TindakLanjut}`, `state::{use_app_state, can_read_konseling}`.
 - Produces:
-  - `kasus.rs`: `pub fn KasusList(on_select: EventHandler<String>) -> Element`.
-  - `kasus_detail.rs`: `pub fn KasusDetail() -> Element` — detail kasus + daftar sesi konseling + tombol "Buat janji konseling" (modal kecil) + tindak lanjut yang bisa ditandai selesai (checkbox → `data.tindak_lanjut[..].selesai = true`).
-  - `siswa_detail.rs`: tampilkan isi konseling lengkap **hanya** jika `can_read_konseling`; jika tidak, placeholder.
+  - `kasus.rs`: `pub fn KasusList() -> Element` (menggunakan `selected_kasus`).
+  - `kasus_detail.rs`: `pub fn KasusDetail() -> Element` — detail kasus + daftar sesi + "Buat janji konseling" (bottom sheet kecil) + tindak lanjut dapat ditandai selesai (checkbox → `data.tindak_lanjut[..].selesai = true`).
+  - `siswa_detail.rs`: isi konseling lengkap **hanya** jika `can_read_konseling`.
 
-- [ ] **Step 1: `KasusList`** (menggunakan `selected_kasus`).
+- [ ] **Step 1: `KasusList`**. **Step 2: `KasusDetail`**. **Step 3: konseling lengkap BK** (Review Focus #1).
 
-- [ ] **Step 2: `KasusDetail`** (sesi + janji + tindak lanjut selesai).
-
-- [ ] **Step 3: `SiswaDetail` konseling lengkap untuk BK** (Review Focus #1).
-
-- [ ] **Step 4: `cargo run` + `cargo check`; commit.**
+- [ ] **Step 4: `cargo check` + run; commit.**
 
 ```bash
 git add -A && git commit -m "feat: counseling cases and confidential notes"
@@ -361,38 +290,64 @@ git add -A && git commit -m "feat: counseling cases and confidential notes"
 ### Task 10: Pencarian dengan gating konseling
 
 **Files:**
-- Create: `src/components/search.rs` (atau perluas `topbar.rs`)
+- Create: `src/components/search.rs`
 
 **Interfaces:**
 - Consumes: `state::{use_app_state, can_read_konseling}`, `model`.
 - Produces:
-  - `pub fn SearchBox() -> Element` — input pencarian (nama siswa); hasil di panel dropdown; item hasil menampilkan ringkasan siswa; entri yang menyinggung konseling menampilkan placeholder "Ada catatan konseling (rahasia)" untuk non-BK (Review Focus #1). Klik hasil → `selected_student` + `screen.set(SiswaDetail)`.
+  - `pub fn SearchBox() -> Element` — input nama; hasil di panel; item hasil = ringkasan siswa; entri konseling → placeholder "Ada catatan konseling (rahasia)" untuk non-BK (Review Focus #1); tap hasil → `selected_student` + `navigate(SiswaDetail)`.
 
-- [ ] **Step 1: `SearchBox`** dengan filter nama (case-insensitive) dan gating konseling.
+- [ ] **Step 1: `SearchBox`** (filter case-insensitive + gating). **Step 2: tautkan di app bar** (navigasi keyboard; tap hasil).
 
-- [ ] **Step 2: Tautkan di topbar; navigasi keyboard (Arrow/Enter, Esc menutup).**
-
-- [ ] **Step 3: `cargo run` + `cargo check`; commit.**
+- [ ] **Step 3: `cargo check` + run; commit.**
 
 ```bash
-git add -A && git commit -m "feat: global search with confidentiality gating"
+git add -A && git commit -m "feat: search with confidentiality gating"
 ```
 
 ---
 
-### Task 11: Motion & reduced-motion
+### Task 11: Back button Android (JNI bridge) & double-back-to-exit
 
 **Files:**
-- Modify: `assets/main.css` (transisi), beberapa komponen (kelas transisi).
+- Create: `android/MainActivity.kt`, `src/android/mod.rs`, `src/android/bridge.rs`, `src/android/back_handler.rs`
+- Modify: `src/main.rs` (`#[cfg(target_os = "android")] mod android;`), `Dioxus.toml` (`android_main_activity`), `Cargo.toml` (dep `jni` target android)
+
+**Interfaces:**
+- Consumes: `state::go_back`, `AppState`.
+- Produces:
+  - `MainActivity.kt`: `OnBackPressedCallback` → panggil `onBack()` (JNI).
+  - `bridge.rs`: `Java_dev_dioxus_main_MainActivity_onBack` (JNI) → `mpsc` channel.
+  - `back_handler.rs`: komponen `GlobalBackHandler` yang menerima sinyal → panggil logika: **sheet terbuka → tutup sheet; selain itu `go_back()` (pop back-stack); jika stack kosong → "tekan sekali lagi untuk keluar"** (double-back).
+  - Tampilkan `GlobalBackHandler` di root `App` (tidak render UI).
+
+- [ ] **Step 1: `MainActivity.kt` + `Dioxus.toml` `android_main_activity`.**
+
+- [ ] **Step 2: `bridge.rs` + `back_handler.rs`** (channel + komponen; adaptasi dari pendekatan komunitas, tanpa router — panggil `go_back()` kita).
+
+- [ ] **Step 3: `#[cfg(target_os="android")] mod android;` + dep `jni`.**
+
+- [ ] **Step 4: uji di emulator** (back button: sheet tertutup → pop → double-back exit); commit.
+
+```bash
+git add -A && git commit -m "feat: android back button handling"
+```
+
+---
+
+### Task 12: Motion & reduced-motion
+
+**Files:**
+- Modify: `assets/main.css` (transisi), beberapa komponen.
 
 **Interfaces:**
 - Consumes: token CSS; tidak ada API baru.
 
-- [ ] **Step 1: Transisi state** — modal fade+slide 140ms, sidebar item aktif latar/hover 120ms, ganti peran fade ringan, focus ring 120ms. Semua pakai var `--ease`, durasi pendek.
+- [ ] **Step 1: Transisi state** — bottom sheet slide+fade 150–200ms, item aktif bottom nav 120ms, ganti peran fade, focus ring 120ms (`--ease`).
 
-- [ ] **Step 2: reduced-motion** — pastikan semua animasi mati saat `prefers-reduced-motion: reduce` (sudah ada baseline global; uji).
+- [ ] **Step 2: reduced-motion** (uji semua animasi mati).
 
-- [ ] **Step 3: `cargo run` + uji animasi & reduced-motion; commit.**
+- [ ] **Step 3: `cargo check` + run; commit.**
 
 ```bash
 git add -A && git commit -m "feat: state transitions and reduced-motion support"
@@ -400,22 +355,18 @@ git add -A && git commit -m "feat: state transitions and reduced-motion support"
 
 ---
 
-### Task 12: Verifikasi akhir & laporan
+### Task 13: Verifikasi akhir & laporan
 
-**Files:**
-- Tidak ada kode baru kecuali perbaikan dari temuan.
+**Files:** perbaikan dari temuan saja.
 
-- [ ] **Step 1: Kontras** — jalankan skrip kontras; daftarkan semua pasangan dan rasionya (kedua tema); pastikan ≥ 4.5:1; perbaiki token yang gagal.
-
-- [ ] **Step 2: Navigasi keyboard & focus** — telusuri seluruh alur pakai keyboard saja; pastikan focus visible dan tidak ada tab-trap di modal.
-
-- [ ] **Step 3: Resize** — kecilkan window; pastikan tidak overflow/terpotong.
-
-- [ ] **Step 4: reduced-motion** — aktifkan OS reduced-motion; pastikan transisi mati.
-
-- [ ] **Step 5: Gating konseling** — buka sebagai Wali/Guru (placeholder) vs BK (isi) di detail siswa, pencarian, perlu-perhatian, dan detail kasus.
-
-- [ ] **Step 6: `cargo check` + `cargo run` final; tulis laporan hasil cek; commit.**
+- [ ] **Step 1: Kontras** (skrip; kedua tema; ≥ 4.5:1).
+- [ ] **Step 2: Keyboard & focus** (seluruh alur pakai keyboard; tidak ada tab-trap di sheet).
+- [ ] **Step 3: Tap target & safe area** (semua kontrol ≥ 48dp; bottom nav tidak menutup konten; status/gesture bar).
+- [ ] **Step 4: Resize/rotasi & overflow** (ukuran HP kecil & landscape).
+- [ ] **Step 5: reduced-motion** (OS on → transisi mati).
+- [ ] **Step 6: Gating konseling** (Wali/Guru placeholder vs BK isi) di detail, pencarian, perlu-perhatian, detail kasus.
+- [ ] **Step 7: Back button** (sheet → pop → double-back exit).
+- [ ] **Step 8: `cargo check` + `dx serve --android` final; tulis laporan; commit.**
 
 ```bash
 git add -A && git commit -m "test: final verification and fixes"
@@ -425,7 +376,7 @@ git add -A && git commit -m "test: final verification and fixes"
 
 ## Self-Review Notes
 
-- **Spec coverage:** tiap section DESIGN.md dipetakan ke task: Goals→7/8/9; peran→6; layar→7/8/9; konseling rahasia→7/9/10; hubungi ortu→8; absensi read-only→7; tema/token→2/4; motion→11; aksesibilitas→12.
-- **Type consistency:** `AppState`, `Role`, `Theme`, `Screen`, `can_read_konseling` didefinisikan sekali di `state.rs` dan dikonsumsi di semua task (pakai `use_app_state`).
-- **Review Focus:** kelima item dipatok ke task 6 (#2), 7/9/10 (#1), 2/12 (#3), 5/12 (#4), 12 (#5).
-- **Proportion:** plan ini argumen dari DESIGN.md; task berisi keputusan yang tidak bisa ditebak implementor (nama file, enum, signature), bukan transkrip kode.
+- **Spec coverage:** Goals→7/8/9; peran→6; layar→7/8/9; konseling rahasia→7/9/10; hubungi ortu→8; absensi read-only→7; tema/token→2/4; motion→12; back button→11; aksesibilitas mobile→13.
+- **Type consistency:** `AppState`, `Role`, `Theme`, `Screen`, `can_read_konseling`, `navigate`, `go_back`, `switch_role` didefinisikan sekali di `state.rs`.
+- **Review Focus:** #1→7/9/10; #2→6; #3→11; #4→2/13; #5→5/13.
+- **Proportion:** plan ini argumen dari DESIGN.md; berisi keputusan yang tak bisa ditebak implementor (nama file, enum, signature), bukan transkrip kode.
