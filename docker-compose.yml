@@ -1,0 +1,31 @@
+# Contoh compose untuk hosting Orbita di VPS dengan reverse proxy HTTPS.
+# Nilai rahasia dibaca dari shell host atau file .env root yang tidak di-commit:
+#   VIKEY_API_KEY=...  VIKEY_MODEL=...  ORBITA_ADMIN_TOKEN=...
+# Jangan menulis nilai secret literal di file ini.
+services:
+  orbita:
+    build: .
+    image: orbita-server:latest
+    restart: unless-stopped
+    ports:
+      # Bind hanya ke localhost; reverse proxy (Caddy/Nginx) yang menghadap internet.
+      - "127.0.0.1:8787:8787"
+    environment:
+      PORT: "8787"
+      ORBITA_DB: /data/orbita.db
+      ORBITA_DEMO_OFFSET_SECS: "${ORBITA_DEMO_OFFSET_SECS:-0}"
+      VIKEY_API_KEY: "${VIKEY_API_KEY:?isi VIKEY_API_KEY di shell host atau .env root}"
+      VIKEY_MODEL: "${VIKEY_MODEL:?isi VIKEY_MODEL di shell host atau .env root}"
+      VIKEY_BASE_URL: "${VIKEY_BASE_URL:-https://api.vikey.ai/v1}"
+      ORBITA_ADMIN_TOKEN: "${ORBITA_ADMIN_TOKEN:?isi ORBITA_ADMIN_TOKEN di shell host atau .env root}"
+    volumes:
+      - orbita_data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8787/api/health"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+
+volumes:
+  orbita_data:

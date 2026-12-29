@@ -1,10 +1,11 @@
-//! Jalankan server Orbita di laptop:
+//! Jalankan server Orbita:
 //!   cargo run --manifest-path server/Cargo.toml
 //! Env opsional:
+//!   PORT                          (menang atas ORBITA_ADDR/STARLORD_ADDR; bind 0.0.0.0:$PORT)
 //!   ORBITA_ADDR / STARLORD_ADDR   (default 0.0.0.0:8787)
-//!   STARLORD_DB / ORBITA_DB       (default server/starlord.db)
-//!   VIKEY_API_KEY                 (wajib untuk Tanya Orbit; tidak pernah dicetak)
-//!   VIKEY_MODEL                   (wajib untuk Tanya Orbit; tanpa default)
+//!   STARLORD_DB / ORBITA_DB       (default server/starlord.db; di Docker /data/orbita.db)
+//!   VIKEY_API_KEY                 (wajib untuk Tanya Orbit dan Orbit Agent; tidak pernah dicetak)
+//!   VIKEY_MODEL                   (wajib untuk Tanya Orbit dan Orbit Agent; tanpa default)
 //!   VIKEY_BASE_URL                (opsional, default https://api.vikey.ai/v1)
 //!   ORBITA_ADMIN_TOKEN            (wajib untuk endpoint admin reset PIN/demo clock)
 //!   ORBITA_DEMO_OFFSET_SECS       (opsional, offset demo clock dalam detik; default 0)
@@ -20,11 +21,58 @@ fn env_nonempty(key: &str) -> Option<String> {
         .filter(|v| !v.is_empty())
 }
 
+/// PORT dari hosting menang dan selalu bind ke 0.0.0.0:$PORT.
+/// Tanpa PORT: ORBITA_ADDR lalu STARLORD_ADDR, default 0.0.0.0:8787.
+fn alamat_bind(
+    port: Option<String>,
+    orbita_addr: Option<String>,
+    starlord_addr: Option<String>,
+) -> String {
+    if let Some(raw) = port {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            let nomor: u16 = trimmed
+                .parse()
+                .ok()
+                .filter(|n| *n > 0)
+                .expect("PORT harus angka 1-65535");
+            return format!("0.0.0.0:{nomor}");
+        }
+    }
+    orbita_addr
+        .or(starlord_addr)
+        .unwrap_or_else(|| "0.0.0.0:8787".to_string())
+}
+
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        if let Ok(mut sig) =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        {
+            sig.recv().await;
+        } else {
+            std::future::pending::<()>().await;
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+    tokio::select! {
+        _ = ctrl_c => {},
+        _ = terminate => {},
+    }
+}
+
 #[tokio::main]
 async fn main() {
-    let raw_addr = env_nonempty("ORBITA_ADDR")
-        .or_else(|| env_nonempty("STARLORD_ADDR"))
-        .unwrap_or_else(|| "0.0.0.0:8787".to_string());
+    let raw_addr = alamat_bind(
+        env_nonempty("PORT"),
+        env_nonempty("ORBITA_ADDR"),
+        env_nonempty("STARLORD_ADDR"),
+    );
     let addr: SocketAddr = raw_addr
         .parse()
         .expect("ORBITA_ADDR/STARLORD_ADDR tidak valid");
@@ -82,9 +130,53 @@ async fn main() {
         listener,
         router(state).into_make_service_with_connect_info::<SocketAddr>(),
     )
-        .with_graceful_shutdown(async {
-            let _ = tokio::signal::ctrl_c().await;
-        })
+        .with_graceful_shutdown(shutdown_signal())
         .await
         .expect("server berhenti dengan error");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::alamat_bind;
+
+    #[test]
+    fn port_menang_atas_alamat_lain() {
+        assert_eq!(
+            alamat_bind(
+                Some("10000".to_string()),
+                Some("127.0.0.1:9000".to_string()),
+                Some("127.0.0.1:9001".to_string()),
+            ),
+            "0.0.0.0:10000"
+        );
+    }
+
+    #[test]
+    fn tanpa_port_pakai_orbita_addr_lalu_starlord_addr() {
+        assert_eq!(
+            alamat_bind(None, Some("127.0.0.1:9000".to_string()), Some("127.0.0.1:9001".to_string())),
+            "127.0.0.1:9000"
+        );
+        assert_eq!(
+            alamat_bind(None, None, Some("127.0.0.1:9001".to_string())),
+            "127.0.0.1:9001"
+        );
+    }
+
+    #[test]
+    fn default_tanpa_env() {
+        assert_eq!(alamat_bind(None, None, None), "0.0.0.0:8787");
+    }
+
+    #[test]
+    #[should_panic(expected = "PORT harus angka 1-65535")]
+    fn port_tidak_valid_panic() {
+        let _ = alamat_bind(Some("abc".to_string()), None, None);
+    }
+
+    #[test]
+    #[should_panic(expected = "PORT harus angka 1-65535")]
+    fn port_nol_panic() {
+        let _ = alamat_bind(Some("0".to_string()), None, None);
+    }
 }

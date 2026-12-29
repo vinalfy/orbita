@@ -1,11 +1,12 @@
 # Orbita Backend API
 
-Kontrak backend server Orbita (Axum + SQLite). Semua data bersifat fiktif dan server
-hanya untuk jaringan lokal. Kontrak frontend tetap di `docs/api-contract.md`; dokumen
-ini mencatat implementasi backend, parameter baru (khususnya endpoint BK dan admin),
-serta aturan otorisasi dan privasi.
+Kontrak backend server Orbita (Axum + SQLite). Semua data bersifat fiktif; server
+dapat di-hosting online di belakang HTTPS reverse proxy (lihat
+[`docs/deployment.md`](deployment.md)) atau dijalankan lokal. Kontrak frontend tetap
+di `docs/api-contract.md`; dokumen ini mencatat implementasi backend, parameter baru
+(khususnya endpoint BK, admin, dan agen), serta aturan otorisasi dan privasi.
 
-- Default alamat: `http://0.0.0.0:8787`
+- Default alamat: `http://0.0.0.0:8787` (di hosting, `PORT` menang dan bind `0.0.0.0:$PORT`)
 - Format request/response: JSON (`Content-Type: application/json`)
 - Semua respons error berbentuk `{ "error": "pesan" }`
 - Data awal (seed) dibuat otomatis saat database kosong; database dengan versi skema
@@ -15,11 +16,12 @@ serta aturan otorisasi dan privasi.
 
 | Env | Default | Arti |
 |-----|---------|------|
-| `ORBITA_ADDR` / `STARLORD_ADDR` | `0.0.0.0:8787` | Alamat bind server |
-| `ORBITA_DB` / `STARLORD_DB` | `server/starlord.db` | Path file SQLite |
+| `PORT` | kosong | Port dari hosting. Bila diisi (angka 1-65535), server bind ke `0.0.0.0:$PORT` dan menang atas `ORBITA_ADDR`/`STARLORD_ADDR` |
+| `ORBITA_ADDR` / `STARLORD_ADDR` | `0.0.0.0:8787` | Alamat bind server (dipakai bila `PORT` kosong) |
+| `ORBITA_DB` / `STARLORD_DB` | `server/starlord.db` (Docker: `/data/orbita.db`) | Path file SQLite; di hosting arahkan ke volume persisten `/data` |
 | `ORBITA_DEMO_OFFSET_SECS` | `0` | Offset demo clock dalam detik terhadap waktu nyata |
 | `ORBITA_ADMIN_TOKEN` | kosong | Bearer token untuk endpoint admin (`/api/admin/*`). Tidak pernah dicetak/dikembalikan. Bila kosong endpoint admin membalas 503 |
-| `VIKEY_API_KEY` | kosong | Kunci API Vikey untuk `POST /api/orbit/tanya`. Hanya dari env; tidak pernah dicetak, ditulis, atau dikirim ke klien/log/database |
+| `VIKEY_API_KEY` | kosong | Kunci API Vikey untuk `POST /api/orbit/tanya` dan `/api/orbit/agent*`. Hanya dari env runtime; tidak pernah dicetak, ditulis, atau dikirim ke klien/log/database |
 | `VIKEY_MODEL` | kosong (tanpa default) | ID model Vikey. Bila kosong, Tanya Orbit nonaktif (503) |
 | `VIKEY_BASE_URL` | `https://api.vikey.ai/v1` | Base URL Vikey (dipakai juga untuk mock saat test) |
 
@@ -32,6 +34,23 @@ permintaan/akun dan 60/IP; Orbit Agent 10 permintaan/akun dan 30/IP. Melampaui b
 membalas 429 dengan header `Retry-After`. Perintah agen maksimal 1000 karakter, rencana
 maksimal 8 langkah, iterasi tool-calling maksimal 6, timeout Vikey 30 detik, dan
 `max_tokens` 800.
+
+## Hosting online
+
+- Jalankan di belakang reverse proxy HTTPS (Caddy/Nginx atau platform PaaS); jangan
+  buka HTTP polos langsung ke internet. Panduan lengkap, env, rotasi key, dan contoh
+  Docker ada di [`docs/deployment.md`](deployment.md).
+- **Satu instance saja**: SQLite butuh disk persisten (volume `/data`) dan sesi
+  disimpan in-memory, sehingga restart membuat semua pengguna logout. Jangan pakai
+  beberapa replika/autoscaling horizontal.
+- Rate limit IP memakai `ConnectInfo` (alamat peer TCP), bukan `X-Forwarded-For`;
+  di belakang proxy batas per-IP melihat alamat proxy, sedangkan batas per-akun tetap
+  berlaku.
+- CORS tidak diperlukan untuk klien desktop/Android (reqwest native); allowlist origin
+  baru ditambahkan bila ada versi web.
+- `GET /api/health` publik untuk healthcheck (`{"ok":true,"app":"orbita-server"}`).
+- Secret (`VIKEY_API_KEY`, `VIKEY_MODEL`, `ORBITA_ADMIN_TOKEN`) diisi lewat secrets
+  hosting, tidak pernah di Dockerfile, compose, workflow, atau repo.
 
 ## Autentikasi & sesi
 
@@ -451,4 +470,5 @@ tanpa konseling, restore nama, 503 tanpa env, 502 tanpa bocor kunci), siklus Orb
 (setujui/edit/tolak, rencana/rujukan, dedupe, evaluasi 2 minggu, penjaga kelengkapan),
 serta endpoint lama/error JSON. Tahap E menambah suite `orbit_agent_ai.rs` untuk agent
 tool-calling, approval gate, otorisasi peran, alias siswa, isolasi konseling, error
-Vikey, fallback JSON, dan rate limit.
+Vikey, fallback JSON, dan rate limit. Test unit di `server/src/main.rs` memeriksa
+prioritas env `PORT` atas `ORBITA_ADDR`/`STARLORD_ADDR` dan default `0.0.0.0:8787`.

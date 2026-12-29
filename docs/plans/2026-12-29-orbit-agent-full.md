@@ -97,17 +97,17 @@ rahasia di dashboard hosting.
 ## Tahap C - Hosting online & perangkat lain
 **Files:** `server/src/main.rs`, `Dockerfile`, `docker-compose.yml`,
 `docs/deployment.md`, `docs/backend-api.md`, `server/README.md`.
-- [ ] C1: env `PORT` menang atas `ORBITA_ADDR`/`STARLORD_ADDR`; bind
+- [x] C1: env `PORT` menang atas `ORBITA_ADDR`/`STARLORD_ADDR`; bind
       `0.0.0.0:$PORT`; default tetap `0.0.0.0:8787`.
-- [ ] C2: `Dockerfile` multi-stage, non-root, EXPOSE 8787, VOLUME /data,
+- [x] C2: `Dockerfile` multi-stage, non-root, EXPOSE 8787, VOLUME /data,
       default `ORBITA_DB=/data/orbita.db`, healthcheck `/api/health`, tanpa secret.
-- [ ] C3: `docker-compose.yml` contoh tanpa nilai secret literal.
-- [ ] C4: `docs/deployment.md` lengkap; docs backend/README diperbarui.
-- [ ] Commit tahap C (`docs: ...` / `feat(server): ...`).
+- [x] C3: `docker-compose.yml` contoh tanpa nilai secret literal.
+- [x] C4: `docs/deployment.md` lengkap; docs backend/README diperbarui.
+- [x] Commit tahap C (`docs: ...` / `feat(server): ...`).
 
 ## Verifikasi akhir
-- [ ] `cargo check --manifest-path server\Cargo.toml`
-- [ ] `cargo test --manifest-path server\Cargo.toml`
-- [ ] `cargo check` (root)
-- [ ] Audit key ulang; tidak ada proses latar tersisa.
-- [ ] Laporan akhir dalam Bahasa Indonesia.
+- [x] `cargo check --manifest-path server\Cargo.toml`
+- [x] `cargo test --manifest-path server\Cargo.toml`
+- [x] `cargo check` (root)
+- [x] Audit key ulang; tidak ada proses latar tersisa.
+- [x] Laporan akhir dalam Bahasa Indonesia.

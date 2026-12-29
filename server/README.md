@@ -1,6 +1,8 @@
 ﻿# Orbita Server (Axum + SQLite)
 
-Server lokal untuk aplikasi Orbita. Semua data fiktif. Jangan diekspos ke internet.
+Server Orbita (Axum + SQLite). Semua data fiktif. Bisa dijalankan lokal untuk
+pengembangan atau di-hosting online di belakang reverse proxy HTTPS; panduan lengkap
+ada di [`docs/deployment.md`](../docs/deployment.md).
 
 Kontrak API lengkap: [`docs/backend-api.md`](../docs/backend-api.md).
 
@@ -36,8 +38,9 @@ deterministik tanpa AI.
 
 | Env | Default | Arti |
 |-----|---------|------|
-| `ORBITA_ADDR` / `STARLORD_ADDR` | `0.0.0.0:8787` | Alamat bind server |
-| `ORBITA_DB` / `STARLORD_DB` | `server/starlord.db` | Path file SQLite |
+| `PORT` | kosong | Port dari hosting; bila diisi, bind ke `0.0.0.0:$PORT` dan menang atas `ORBITA_ADDR`/`STARLORD_ADDR` |
+| `ORBITA_ADDR` / `STARLORD_ADDR` | `0.0.0.0:8787` | Alamat bind server (bila `PORT` kosong) |
+| `ORBITA_DB` / `STARLORD_DB` | `server/starlord.db` (Docker: `/data/orbita.db`) | Path file SQLite; di hosting arahkan ke volume `/data` |
 | `ORBITA_DEMO_OFFSET_SECS` | `0` | Offset demo clock (detik) terhadap waktu nyata |
 | `ORBITA_ADMIN_TOKEN` | kosong | Bearer token untuk `/api/admin/reset-pin` dan `/api/admin/demo-clock`. Tidak pernah dicetak. Bila kosong endpoint admin 503 |
 | `VIKEY_API_KEY` | kosong | Kunci API Vikey. Hanya dari env; tidak pernah ditulis, dicetak, di-commit, atau dikirim ke klien/log/database |
@@ -105,11 +108,32 @@ Satu sumber waktu untuk status jadwal (`AkanDatang`/`Berlangsung`/`Selesai`), at
 `ORBITA_ADMIN_TOKEN` diset) `POST /api/admin/demo-clock` dengan body `{ "jam": "08:40" }`
 atau `{ "offset_secs": 3600 }`.
 
+## Hosting online (Docker)
+
+- Image: `docker build -t orbita-server:latest .` dari root repo (`Dockerfile`
+  multi-stage: build release `starlord-server`, runtime `debian:bookworm-slim` dengan
+  `ca-certificates` dan `curl`, user non-root `orbita`, `EXPOSE 8787`, `VOLUME /data`,
+  `ORBITA_DB=/data/orbita.db`, healthcheck `GET /api/health`). Tidak ada secret di
+  image.
+- Compose contoh: `docker-compose.yml` (port hanya `127.0.0.1:8787`, volume
+  `orbita_data` untuk `/data`, `restart: unless-stopped`, nilai rahasia dari
+  `${VIKEY_API_KEY}` / `${VIKEY_MODEL}` / `${ORBITA_ADMIN_TOKEN}` di shell host atau
+  `.env` root yang tidak di-commit).
+- Isi secret lewat dashboard secrets hosting: `VIKEY_API_KEY`, `VIKEY_MODEL`,
+  `ORBITA_ADMIN_TOKEN`, opsional `VIKEY_BASE_URL`, `ORBITA_DB`, `PORT`. Lihat
+  [`docs/deployment.md`](../docs/deployment.md) untuk langkah deploy, reverse proxy
+  HTTPS, rotasi key, dan peringatan operasional.
+- **Satu instance saja** (SQLite + sesi in-memory; restart = semua user logout).
+  Reverse proxy HTTPS (Caddy/Nginx) wajib di depan server; jangan buka HTTP polos ke
+  internet. CORS tidak diperlukan karena klien desktop/Android memakai reqwest native.
+
 ## Alamat dari perangkat
 
-- Emulator Android: `http://10.0.2.2:8787`
-- HP di Wi-Fi yang sama: `http://<IP-Wi-Fi-laptop>:8787` (cek `ipconfig`). Alamat bisa
-  diubah di layar login aplikasi.
+- Hosting: `https://<domain-hosting-anda>` (wajib HTTPS untuk publik).
+- Pengembangan lokal di emulator Android: `http://10.0.2.2:8787`; desktop:
+  `http://127.0.0.1:8787`. Alamat bisa diubah di layar login aplikasi.
+- Alamat default klien masih placeholder `https://orbita.example.com` di `src/api.rs`;
+  ganti dengan domain hosting sebelum build rilis.
 
 ## Endpoint ringkas
 
@@ -146,3 +170,6 @@ Endpoint lama (`/api/kejadian`, `/api/kasus*`, `/api/tindak-lanjut/*`, `/api/ai/
 cargo test --manifest-path server\Cargo.toml
 cargo check --manifest-path server\Cargo.toml
 ```
+
+Contoh env tanpa nilai rahasia: `server/.env.example` (jangan pernah commit `.env`
+berisi nilai asli).
