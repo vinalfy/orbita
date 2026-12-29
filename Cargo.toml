@@ -1,0 +1,11 @@
+[package]
+name = "starlord"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+dioxus = { version = "0.7", features = ["desktop"] }
+
+[features]
+default = ["desktop"]
+desktop = ["dioxus/desktop"]
