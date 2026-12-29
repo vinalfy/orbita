@@ -1,13 +1,18 @@
-﻿# STARLORD Server (Axum + SQLite)
+﻿# Orbita Server (Axum + SQLite)
 
-Server lokal untuk aplikasi STARLORD. Semua data fiktif. Jangan diekspos ke internet.
+Server lokal untuk aplikasi Orbita. Semua data fiktif. Jangan diekspos ke internet.
+
+Kontrak API lengkap: [`docs/backend-api.md`](../docs/backend-api.md).
 
 ## Jalankan
 
 ```powershell
-cd C:\Users\VINO\Documents\STARLORD
+cd "C:\Users\VINO\Documents\Orbita App"
 cargo run --manifest-path server\Cargo.toml
 ```
+
+Default: `http://0.0.0.0:8787`, database `server/starlord.db` (dibuat & di-seed otomatis;
+database lama dengan versi skema berbeda direset otomatis lalu di-seed ulang).
 
 Server hanya membaca key Vikey dari env `VIKEY_API_KEY`; tidak ada fallback ke config
 opencode atau file lain. Key tidak pernah dicetak. `VIKEY_MODEL` wajib diisi (tidak ada
@@ -21,74 +26,111 @@ $env:VIKEY_MODEL = "<id-model-dari-/v1/models>"
 cargo run --manifest-path server\Cargo.toml
 ```
 
-Default: `http://0.0.0.0:8787`, database `server/starlord.db` (dibuat & di-seed otomatis).
-API aplikasi tidak berubah, jadi APK yang sudah ada tetap kompatibel.
+Bila `VIKEY_API_KEY` atau `VIKEY_MODEL` kosong, fitur AI nonaktif saat mulai dan
+`POST /api/orbit/tanya` membalas 503 dengan pesan jelas. Saran Orbit, absensi, nilai,
+rapor, dan deskripsi template tetap berjalan deterministik tanpa AI.
 
-Env (opsional untuk server; wajib untuk fitur AI):
+## Env
 
-| Env | Arti |
-|-----|------|
-| `STARLORD_ADDR` | Alamat bind (default `0.0.0.0:8787`) |
-| `STARLORD_DB` | Path file SQLite (default `server/starlord.db`) |
-| `VIKEY_API_KEY` | Kunci API Vikey. Hanya dari env ini; tidak pernah ditulis, dicetak, di-commit, atau dikirim ke APK/log/database. Bila kosong, fitur AI nonaktif. |
-| `VIKEY_MODEL` | ID model Vikey. Wajib diisi, tidak ada default; ambil dari `GET /v1/models`. Bila kosong, fitur AI nonaktif. |
-| `VIKEY_BASE_URL` | Opsional, default `https://api.vikey.ai/v1` (format [OI]). |
+| Env | Default | Arti |
+|-----|---------|------|
+| `ORBITA_ADDR` / `STARLORD_ADDR` | `0.0.0.0:8787` | Alamat bind server |
+| `ORBITA_DB` / `STARLORD_DB` | `server/starlord.db` | Path file SQLite |
+| `ORBITA_DEMO_OFFSET_SECS` | `0` | Offset demo clock (detik) terhadap waktu nyata |
+| `ORBITA_ADMIN_TOKEN` | kosong | Bearer token untuk `/api/admin/reset-pin` dan `/api/admin/demo-clock`. Tidak pernah dicetak. Bila kosong endpoint admin 503 |
+| `VIKEY_API_KEY` | kosong | Kunci API Vikey. Hanya dari env; tidak pernah ditulis, dicetak, di-commit, atau dikirim ke klien/log/database |
+| `VIKEY_MODEL` | kosong | ID model Vikey, wajib untuk Tanya Orbit; ambil dari `GET /v1/models` |
+| `VIKEY_BASE_URL` | `https://api.vikey.ai/v1` | Opsional; dipakai untuk mock saat test |
+
+Server membaca env saat mulai; jalankan ulang setelah mengubahnya.
 
 ## Melihat daftar model Vikey
 
-Daftar model yang bisa dipakai bergantung pada API key kamu. Dengan `VIKEY_API_KEY` sudah di-set di shell yang sama:
+Dengan `VIKEY_API_KEY` sudah di-set di shell yang sama:
 
 ```powershell
 curl.exe -s https://api.vikey.ai/v1/models -H "Authorization: Bearer $env:VIKEY_API_KEY"
 ```
 
-Pilih salah satu `id` dari respons (bentuknya `provider/nama`), lalu set:
+Pilih salah satu `id` (bentuknya `provider/nama`), lalu set:
 
 ```powershell
 $env:VIKEY_MODEL = "provider/nama"
 ```
 
-Server membaca `VIKEY_API_KEY` dan `VIKEY_MODEL` saat mulai, jadi jalankan ulang server setelah mengubahnya. Jika `VIKEY_API_KEY` kosong atau `VIKEY_MODEL` kosong, server menandai AI nonaktif saat mulai dan endpoint AI membalas 503 dengan pesan jelas.
+## Keamanan & privasi
 
-## Data yang dikirim ke AI
-
-- Hanya data siswa, absensi, kejadian, dan tindak lanjut. Catatan konseling dan kasus tidak pernah diambil dari database untuk prompt.
-- Nama siswa diganti dengan `Siswa` sebelum dikirim ke Vikey; nama asli dikembalikan di hasil draf oleh server.
-- Kunci hanya dikirim ke Vikey lewat header `Authorization: Bearer`; tidak pernah dicetak ke log.
+- Semua endpoint kecuali `/api/health` dan `/api/login` memerlukan Bearer token sesi
+  (kecuali `/api/admin/*` yang memakai Bearer `ORBITA_ADMIN_TOKEN`).
+- PIN 6 digit, hash Argon2; salah 5 kali mengunci akun 5 menit; akun dengan
+  `must_change_pin` hanya boleh bootstrap, ganti PIN, dan logout.
+- Hak akses diperiksa di server: jadwal/sesi per guru, nilai per mapel/kelas, rapor
+  hanya wali kelas, Ruang BK dan catatan konseling hanya peran `Bk`.
+- Non-BK tidak pernah menerima isi/topik/tanggal konseling; hanya `punya_konseling`.
+  Log audit khusus BK tidak dikirim ke non-BK.
+- Data untuk AI: hanya konteks akademik/kehadiran/status Orbit yang sesuai cakupan peran.
+  Nama siswa diganti `Siswa` sebelum dikirim ke Vikey; nama asli dikembalikan di jawaban
+  akhir. Catatan konseling tidak pernah diambil untuk prompt. AI hanya menghasilkan draf
+  berlabel `Draf AI, periksa dulu`; tidak pernah mengubah nilai/absensi, diagnosis,
+  sanksi, atau membuka konseling, dan tidak mengirim apa pun otomatis.
+- Orbit Agent hanya menyusun saran; rencana pendampingan dan rujukan BK baru dibuat
+  setelah guru menerima saran (`setujui`/`edit`). `tolak` wajib alasan.
+- `ORBITA_ADMIN_TOKEN` untuk reset PIN (mencabut sesi akun & mewajibkan ganti PIN) dan
+  demo clock.
 
 ## Akun contoh
 
-| Username | PIN | Peran |
-|----------|-----|-------|
-| `guru` | `1111` | Guru Mapel |
-| `wali` | `2222` | Wali Kelas |
-| `bk` | `3333` | BK |
+| Username | PIN | Peran | Catatan |
+|----------|-----|-------|---------|
+| `siti` | `111111` | GuruMapel + WaliKelas | Wali XI-2, mengajar TIK |
+| `budi` | `222222` | GuruMapel | Mengajar Matematika; wajib ganti PIN saat login pertama |
+| `sari` | `333333` | Bk | Mengajar BK 45 menit; satu-satunya yang bisa membuka Ruang BK |
 
-PIN disimpan sebagai hash Argon2 di SQLite.
+PIN disimpan sebagai hash Argon2 di SQLite (bukan plaintext).
+
+## Demo clock
+
+Satu sumber waktu untuk status jadwal (`AkanDatang`/`Berlangsung`/`Selesai`), aturan
+14 hari, dan evaluasi 2 minggu. Atur lewat `ORBITA_DEMO_OFFSET_SECS` atau (bila
+`ORBITA_ADMIN_TOKEN` diset) `POST /api/admin/demo-clock` dengan body `{ "jam": "08:40" }`
+atau `{ "offset_secs": 3600 }`.
 
 ## Alamat dari perangkat
 
 - Emulator Android: `http://10.0.2.2:8787`
-- HP di Wi-Fi yang sama: `http://<IP-Wi-Fi-laptop>:8787` (cek `ipconfig`). Alamat bisa diubah di layar login aplikasi.
+- HP di Wi-Fi yang sama: `http://<IP-Wi-Fi-laptop>:8787` (cek `ipconfig`). Alamat bisa
+  diubah di layar login aplikasi.
 
-## Endpoint
+## Endpoint ringkas
 
 | Method | Path | Akses |
 |--------|------|-------|
 | GET | `/api/health` | publik |
 | POST | `/api/login` | publik (`username`, `pin`) |
 | POST | `/api/logout` | token |
-| GET | `/api/bootstrap` | token; data difilter per peran |
-| POST | `/api/kejadian` | token (semua peran) |
-| POST | `/api/tindak-lanjut/{id}/selesai` | token (semua peran) |
-| GET | `/api/kasus`, `/api/kasus/{id}` | BK saja |
-| POST | `/api/ai/ringkasan` | token (semua peran) |
-| POST | `/api/ai/pesan-orang-tua` | Wali Kelas dan BK |
+| POST | `/api/change-pin` | token (`pin_baru`) |
+| GET | `/api/bootstrap` | token (boleh sebelum ganti PIN; difilter per peran) |
+| GET | `/api/beranda` | token aktif |
+| GET | `/api/jadwal` | token aktif |
+| GET/POST | `/api/sesi/{jadwal_id}`, `/api/sesi/{jadwal_id}/absensi`, `/api/sesi/{jadwal_id}/koreksi` | guru pemilik jadwal |
+| GET | `/api/siswa/{student_id}` | sesuai cakupan siswa |
+| GET/POST | `/api/siswa/{student_id}/rapor`, `/api/siswa/{student_id}/rapor/sahkan` | lihat / wali kelas siswa |
+| POST | `/api/nilai`, `/api/nilai/{nilai_id}/setujui-deskripsi`, `/api/nilai/{nilai_id}/koreksi` | guru mapel pengampu |
+| POST | `/api/nilai/{nilai_id}/minta-koreksi` | wali kelas siswa |
+| GET | `/api/saran-orbit` | token aktif (difilter penerima) |
+| POST | `/api/saran-orbit/{id}/setujui`, `/edit`, `/tolak` | penerima saran |
+| POST | `/api/orbit/tanya` | token aktif (503 tanpa env AI) |
+| GET | `/api/ruang-bk` | hanya `Bk` |
+| POST | `/api/rencana-pendampingan/{id}/selesai` | sesuai cakupan siswa |
+| POST | `/api/bk/konseling` | hanya `Bk` |
+| POST | `/api/admin/reset-pin`, `/api/admin/demo-clock` | Bearer `ORBITA_ADMIN_TOKEN` |
 
-Non-BK tidak pernah menerima isi, topik, atau tanggal catatan konseling: `/api/bootstrap` mengosongkan `konseling` dan `kasus` untuk mereka (hanya `punya_konseling` berisi id siswa). AI hanya menerima data siswa, absensi, kejadian, dan tindak lanjut.
+Endpoint lama (`/api/kejadian`, `/api/kasus*`, `/api/tindak-lanjut/*`, `/api/ai/ringkasan`,
+`/api/ai/pesan-orang-tua`) sudah dihapus dan dibalas JSON 404.
 
 ## Test
 
 ```powershell
 cargo test --manifest-path server\Cargo.toml
+cargo check --manifest-path server\Cargo.toml
 ```

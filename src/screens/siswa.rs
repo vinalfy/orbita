@@ -1,4 +1,5 @@
 //! Layar "Siswa": daftar siswa dengan pencarian nama/kelas.
+//! Bisa difilter ke satu kelas lewat state.filter_kelas (dari Sesi Kelas).
 
 use dioxus::prelude::*;
 
@@ -12,6 +13,7 @@ pub fn SiswaList() -> Element {
     let mut st = use_app_state();
     let mut query = use_signal(String::new);
     let students = st.data.read().students.clone();
+    let filter_kelas = st.filter_kelas.read().clone();
 
     let query_now = query.read().clone();
     let q = query_now.trim().to_lowercase();
@@ -20,9 +22,14 @@ pub fn SiswaList() -> Element {
     let filtered: Vec<_> = students
         .iter()
         .filter(|s| {
-            !has_query
-                || s.name.to_lowercase().contains(&q)
-                || s.kelas.to_lowercase().contains(&q)
+            let kelas_ok = match &filter_kelas {
+                Some(k) if !k.trim().is_empty() => s.kelas == *k,
+                _ => true,
+            };
+            kelas_ok
+                && (!has_query
+                    || s.name.to_lowercase().contains(&q)
+                    || s.kelas.to_lowercase().contains(&q))
         })
         .cloned()
         .collect();
@@ -31,6 +38,20 @@ pub fn SiswaList() -> Element {
 
     rsx! {
         div { class: "screen-stack",
+            if let Some(k) = filter_kelas.clone() {
+                if !k.trim().is_empty() {
+                    div { class: "filter-chip-row",
+                        span { class: "badge badge--double", "Kelas {k}" }
+                        button {
+                            class: "text-link",
+                            r#type: "button",
+                            onclick: move |_| *st.filter_kelas.write() = None,
+                            "Tampilkan semua kelas"
+                        }
+                    }
+                }
+            }
+
             div { class: "search-field",
                 span { class: "search-icon", {Icon("search", 18)} }
                 input {

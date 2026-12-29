@@ -1,15 +1,16 @@
-//! Bottom navigation mobile: 2-3 item sesuai peran, item aktif ditandai aksen + aria-current.
+//! Bottom navigation mobile: item mengikuti semua peran akun lewat menu_for.
 
 use dioxus::prelude::*;
 
 use crate::components::icons::Icon;
-use crate::state::{menu_for, nav_icon, use_app_state, Role, Screen};
+use crate::state::{menu_for, nav_icon, use_app_state};
 
 #[component]
-pub fn BottomNav(role: Role) -> Element {
+pub fn BottomNav() -> Element {
     let mut st = use_app_state();
     let current = *st.screen.read();
-    let items: Vec<(Screen, &'static str, bool)> = menu_for(role)
+    let roles = st.roles.read().clone();
+    let items: Vec<(crate::state::Screen, &'static str, bool)> = menu_for(&roles)
         .into_iter()
         .map(|(screen, label)| (screen, label, screen == current))
         .collect();

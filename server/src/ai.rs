@@ -1,12 +1,17 @@
-//! Integrasi Vikey API (format [OI]) untuk ringkasan riwayat siswa dan draf pesan orang tua.
+//! Integrasi Vikey API untuk fitur "Tanya Orbit".
 //! Kunci hanya dibaca dari env VIKEY_API_KEY di server; tidak pernah dikirim ke
-//! aplikasi, ditulis ke log, atau disimpan di database.
+//! aplikasi, ditulis ke log, atau disimpan di database. Model tidak punya default.
 //! Catatan konseling tidak pernah ikut ke prompt: konteks hanya dibangun dari
-//! data siswa, absensi, kejadian, dan tindak lanjut. Nama siswa diganti "Siswa"
-//! sebelum dikirim ke Vikey, lalu dikembalikan di hasil.
+//! identitas kelas, status Orbit, absensi, nilai yang boleh diakses, dan rencana
+//! pendampingan. Nama siswa diganti "Siswa" sebelum dikirim ke Vikey, lalu
+//! dikembalikan pada draf untuk siswa yang ditanyakan.
 
 use rusqlite::{params, Connection};
 use serde_json::json;
+
+use crate::agent;
+use crate::clock;
+use crate::model::Nilai;
 
 pub const AI_LABEL: &str = "Draf AI, periksa dulu";
 /// Base URL format [OI] Vikey. Endpoint chat: `{base}/chat/completions`.
@@ -25,13 +30,29 @@ pub fn student_name(conn: &Connection, student_id: &str) -> Result<String, Strin
     .map_err(|_| "Siswa tidak ditemukan.".to_string())
 }
 
-/// Ganti nama siswa dengan "Siswa" sebelum prompt dikirim ke Vikey.
+/// Ganti satu nama siswa dengan "Siswa" sebelum prompt dikirim ke Vikey.
 pub fn anonymize(text: &str, name: &str) -> String {
     let name = name.trim();
     if name.is_empty() {
         return text.to_string();
     }
     text.replace(name, "Siswa")
+}
+
+/// Ganti semua nama siswa yang diketahui dengan "Siswa" (nama terpanjang dulu).
+pub fn anonymize_names(text: &str, names: &[String]) -> String {
+    let mut sorted: Vec<&str> = names
+        .iter()
+        .map(|n| n.trim())
+        .filter(|n| !n.is_empty() && *n != "Siswa")
+        .collect();
+    sorted.sort_by_key(|n| std::cmp::Reverse(n.chars().count()));
+    sorted.dedup();
+    let mut out = text.to_string();
+    for name in sorted {
+        out = out.replace(name, "Siswa");
+    }
+    out
 }
 
 /// Kembalikan nama siswa asli di hasil AI (placeholder "Siswa" diganti nama).
@@ -43,8 +64,14 @@ pub fn restore_name(text: &str, name: &str) -> String {
     text.replace("Siswa", name)
 }
 
-/// Konteks siswa untuk AI. Sengaja TIDAK menyentuh tabel `konseling` maupun `kasus`.
-pub fn context_for(conn: &Connection, student_id: &str) -> Result<String, String> {
+/// Konteks satu siswa untuk AI. Sengaja TIDAK menyentuh tabel `konseling`.
+/// `allowed_mapel = None` berarti semua nilai yang terlihat untuk peran guru.
+pub fn student_context(
+    conn: &Connection,
+    student_id: &str,
+    now_unix: i64,
+    allowed_mapel: Option<&[String]>,
+) -> Result<String, String> {
     let (name, kelas): (String, String) = conn
         .query_row(
             "SELECT name, kelas FROM students WHERE id = ?1",
@@ -53,82 +80,110 @@ pub fn context_for(conn: &Connection, student_id: &str) -> Result<String, String
         )
         .map_err(|_| "Siswa tidak ditemukan.".to_string())?;
 
+    let sig = agent::compute_student_status(conn, student_id, now_unix)
+        .map_err(|e| format!("Gagal membaca status Orbit: {e}"))?;
+    let absensi = agent::ambil_absensi(conn, student_id)
+        .map_err(|e| format!("Gagal membaca absensi: {e}"))?;
+    let nilai = agent::ambil_nilai(conn, student_id, None)
+        .map_err(|e| format!("Gagal membaca nilai: {e}"))?;
+    let rencana = agent::load_rencana(conn, Some(student_id))
+        .map_err(|e| format!("Gagal membaca rencana pendampingan: {e}"))?;
+
     let mut out = String::new();
     out.push_str(&format!("Nama siswa: {name}\nKelas: {kelas}\n"));
+    out.push_str(&format!(
+        "Status Orbit (aturan deterministik): {} — {}\n",
+        sig.status.as_str(),
+        sig.alasan
+    ));
+    out.push_str(&format!(
+        "Absensi (rekap sesi tercatat): hadir {}, izin {}, sakit {}, alpa {}.\n",
+        absensi.hadir, absensi.izin, absensi.sakit, absensi.alpa
+    ));
 
-    if let Ok((hadir, tidak)) = conn.query_row(
-        "SELECT hadir, tidak_hadir FROM absensi WHERE student_id = ?1",
-        params![student_id],
-        |r| Ok((r.get::<_, u32>(0)?, r.get::<_, u32>(1)?)),
-    ) {
-        out.push_str(&format!(
-            "Absensi (data contoh): hadir {hadir} hari, tidak hadir {tidak} hari.\n"
-        ));
-    }
-
-    out.push_str("\nRiwayat kejadian:\n");
-    let mut stmt = conn
-        .prepare(
-            "SELECT jenis, waktu, catatan, pencatat, perlu_tindak_lanjut
-             FROM kejadian WHERE student_id = ?1 ORDER BY rowid",
-        )
-        .map_err(|e| e.to_string())?;
-    let rows = stmt
-        .query_map(params![student_id], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, String>(3)?,
-                r.get::<_, i64>(4)? != 0,
-            ))
+    let nilai_tampil: Vec<&Nilai> = nilai
+        .iter()
+        .filter(|n| match allowed_mapel {
+            Some(list) => list.iter().any(|m| m.eq_ignore_ascii_case(&n.mapel)),
+            None => true,
         })
-        .map_err(|e| e.to_string())?;
-    let mut any = false;
-    for row in rows.flatten() {
-        any = true;
-        out.push_str(&format!(
-            "- [{}] {}: {} (dicatat {}{})\n",
-            row.0,
-            row.1,
-            row.2,
-            row.3,
-            if row.4 { ", perlu tindak lanjut" } else { "" }
-        ));
-    }
-    if !any {
-        out.push_str("- (belum ada kejadian)\n");
-    }
-
-    out.push_str("\nTindak lanjut:\n");
-    let mut stmt = conn
-        .prepare("SELECT deskripsi, selesai FROM tindak_lanjut WHERE student_id = ?1")
-        .map_err(|e| e.to_string())?;
-    let rows = stmt
-        .query_map(params![student_id], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? != 0))
-        })
-        .map_err(|e| e.to_string())?;
-    let mut any = false;
-    for row in rows.flatten() {
-        any = true;
-        out.push_str(&format!(
-            "- {} ({})\n",
-            row.0,
-            if row.1 { "selesai" } else { "belum selesai" }
-        ));
-    }
-    if !any {
-        out.push_str("- (tidak ada tindak lanjut)\n");
+        .collect();
+    if nilai_tampil.is_empty() {
+        out.push_str("Nilai: belum ada data nilai yang bisa diakses.\n");
+    } else {
+        out.push_str("Nilai:\n");
+        for n in nilai_tampil {
+            out.push_str(&format!(
+                "- {}: tugas {}, UTS {}, UAS {}, nilai akhir {} (deskripsi {}).\n",
+                n.mapel,
+                fmt_opsi(n.tugas),
+                fmt_opsi(n.uts),
+                fmt_opsi(n.uas),
+                fmt_opsi(n.nilai_akhir),
+                if n.deskripsi_disetujui {
+                    "sudah disetujui"
+                } else {
+                    "draf"
+                }
+            ));
+        }
     }
 
+    if rencana.is_empty() {
+        out.push_str("Rencana pendampingan: belum ada.\n");
+    } else {
+        out.push_str("Rencana pendampingan (bukan catatan konseling):\n");
+        for r in &rencana {
+            out.push_str(&format!(
+                "- {} ({}, tenggat {}): {}\n",
+                r.judul,
+                if r.selesai { "selesai" } else { "berjalan" },
+                r.tenggat,
+                r.deskripsi
+            ));
+        }
+    }
     Ok(out)
+}
+
+fn fmt_opsi(v: Option<f64>) -> String {
+    match v {
+        Some(x) => format!("{x:.1}"),
+        None => "-".to_string(),
+    }
+}
+
+/// Konteks tanpa parameter peran (semua nilai), untuk pemanggilan internal/test.
+pub fn context_for(conn: &Connection, student_id: &str) -> Result<String, String> {
+    let now = clock::real_now_unix();
+    student_context(conn, student_id, now, None)
+}
+
+/// Deskripsi ringkas untuk konteks umum semua siswa yang boleh diakses.
+pub fn general_context(
+    conn: &Connection,
+    student_ids: &[String],
+    now_unix: i64,
+    allowed_mapel: Option<&[String]>,
+) -> Result<String, String> {
+    let mut parts = Vec::new();
+    for sid in student_ids {
+        parts.push(student_context(conn, sid, now_unix, allowed_mapel)?);
+    }
+    Ok(parts.join("\n---\n"))
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum AiKind {
+    Ringkasan,
+    PesanOrangTua,
+    Tanya,
 }
 
 pub fn system_prompt(kind: AiKind) -> &'static str {
     match kind {
         AiKind::Ringkasan => {
-            "Kamu membantu guru di sekolah Indonesia. Tulis ringkasan singkat riwayat siswa \
+            "Kamu membantu guru di sekolah Indonesia. Tulis ringkasan singkat data siswa \
              dalam bahasa Indonesia yang jelas dan netral, 3 sampai 5 poin, maksimal 120 kata. \
              Jangan menambah fakta yang tidak ada di data. Jangan menyebut konseling."
         }
@@ -138,22 +193,32 @@ pub fn system_prompt(kind: AiKind) -> &'static str {
              ditinjau guru dan tidak dikirim otomatis. Jangan menambah fakta yang tidak ada di data. \
              Jangan menyebut konseling."
         }
+        AiKind::Tanya => {
+            "Kamu adalah Orbit, asisten guru di sekolah Indonesia. Jawab pertanyaan guru \
+             dalam bahasa Indonesia yang jelas, ringkas, dan berbasis data yang diberikan. \
+             Data siswa memakai sebutan 'Siswa' tanpa nama asli. Jangan menambah fakta yang \
+             tidak ada. Jangan pernah membahas, menebak, atau mengarang catatan konseling. \
+             Jangan memberi diagnosis kondisi mental, sanksi, atau label negatif pada siswa. \
+             Jangan mengubah nilai atau absensi. Jawaban ini adalah draf yang harus diperiksa guru."
+        }
     }
-}
-
-#[derive(Clone, Copy, Debug)]
-pub enum AiKind {
-    Ringkasan,
-    PesanOrangTua,
 }
 
 pub fn user_prompt(kind: AiKind, context: &str) -> String {
     match kind {
-        AiKind::Ringkasan => format!("Buat ringkasan riwayat siswa berikut:\n\n{context}"),
-        AiKind::PesanOrangTua => format!(
-            "Buat draf pesan untuk orang tua berdasarkan riwayat siswa berikut:\n\n{context}"
-        ),
+        AiKind::Ringkasan => format!("Buat ringkasan data siswa berikut:\n\n{context}"),
+        AiKind::PesanOrangTua => {
+            format!("Buat draf pesan untuk orang tua berdasarkan data siswa berikut:\n\n{context}")
+        }
+        AiKind::Tanya => format!("Data siswa yang boleh diakses:\n\n{context}"),
     }
+}
+
+pub fn user_prompt_tanya(pertanyaan: &str, context: &str) -> String {
+    format!(
+        "Pertanyaan guru: {pertanyaan}\n\nData siswa yang boleh diakses:\n\n{context}\n\n\
+         Ingat: jangan pernah menyebut atau mengarang catatan konseling."
+    )
 }
 
 /// Panggil Vikey API format [OI] (`POST {base}/chat/completions`).
@@ -169,7 +234,7 @@ pub async fn call_vikey(
     let url = format!("{}/chat/completions", base_url.trim_end_matches('/'));
     let body = json!({
         "model": model.trim(),
-        "max_tokens": 700,
+        "max_tokens": 800,
         "messages": [
             { "role": "system", "content": system },
             { "role": "user", "content": user }
@@ -180,7 +245,7 @@ pub async fn call_vikey(
         .header("Authorization", format!("Bearer {api_key}"))
         .header("content-type", "application/json")
         .json(&body)
-        .timeout(std::time::Duration::from_secs(45))
+        .timeout(std::time::Duration::from_secs(80))
         .send()
         .await
         .map_err(|_| "Tidak bisa menghubungi Vikey API. Periksa koneksi internet server.".to_string())?;

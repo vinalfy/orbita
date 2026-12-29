@@ -1,37 +1,46 @@
-//! Server STARLORD: Axum + SQLite. Semua data fiktif.
-//! Hak akses diperiksa di server: peran selain BK tidak pernah menerima isi,
-//! topik, atau tanggal catatan konseling dari endpoint mana pun.
+//! Server Orbita: Axum + SQLite. Semua data fiktif, untuk jaringan lokal.
+//!
+//! Hak akses diperiksa di server:
+//! - semua endpoint kecuali `/api/health` dan `/api/login` memerlukan Bearer token;
+//! - akun dengan `must_change_pin` hanya boleh bootstrap, ganti PIN, dan logout;
+//! - catatan konseling hanya dikirim ke peran BK dan tidak pernah ke prompt AI;
+//! - Orbit Agent hanya menyusun draf; rencana dan rujukan dijalankan setelah
+//!   saran disetujui atau disetujui dengan edit oleh guru yang dituju.
 
+pub mod agent;
 pub mod ai;
 pub mod auth;
+pub mod clock;
 pub mod db;
+mod handlers_akademik;
+mod handlers_auth;
+mod handlers_orbit;
 pub mod model;
+mod store;
 
-use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use axum::extract::{Path, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use rusqlite::{params, Connection};
-use serde_json::json;
+use rusqlite::Connection;
+use serde_json::{json, Value};
 
-use crate::auth::{bearer_token, verify_pin, Session, Sessions};
-use crate::model::{
-    Absensi, AiRes, Bootstrap, Kasus, Kejadian, KejadianReq, KontakOrangTua, Konseling, LoginReq,
-    LoginRes, Role, Student, StudentReq, TindakLanjut,
-};
+use crate::clock::DemoClock;
 
 pub struct AppState {
     pub db: Mutex<Connection>,
-    pub sessions: Sessions,
+    pub sessions: auth::Sessions,
     pub http: reqwest::Client,
     /// Dibaca dari VIKEY_API_KEY saat server mulai. Tidak pernah dikirim ke klien/log.
     pub api_key: Option<String>,
     pub model: String,
     pub ai_base_url: String,
+    /// Satu sumber waktu untuk jadwal, aturan 14 hari, dan evaluasi 2 minggu.
+    pub clock: DemoClock,
+    /// Token admin untuk reset PIN dan demo clock. Tidak pernah dicetak/dikembalikan.
+    pub admin_token: Option<String>,
 }
 
 impl AppState {
@@ -39,47 +48,95 @@ impl AppState {
         Self::new_with_base_url(conn, api_key, model, ai::DEFAULT_BASE_URL.to_string())
     }
 
-    /// Sama seperti `new`, tetapi base URL AI bisa diarahkan ke server tiruan saat test.
     pub fn new_with_base_url(
         conn: Connection,
         api_key: Option<String>,
         model: String,
         ai_base_url: String,
     ) -> Arc<Self> {
+        Self::new_with_config(conn, api_key, model, ai_base_url, 0, None)
+    }
+
+    pub fn new_with_config(
+        conn: Connection,
+        api_key: Option<String>,
+        model: String,
+        ai_base_url: String,
+        clock_offset_secs: i64,
+        admin_token: Option<String>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             db: Mutex::new(conn),
-            sessions: Sessions::new(),
+            sessions: auth::Sessions::new(),
             http: reqwest::Client::new(),
             api_key,
             model,
             ai_base_url,
+            clock: DemoClock::new(clock_offset_secs),
+            admin_token,
         })
     }
 }
 
 pub struct ApiError {
-    status: StatusCode,
-    message: String,
+    pub status: StatusCode,
+    pub message: String,
 }
 
 impl ApiError {
     pub fn bad_request(msg: impl Into<String>) -> Self {
-        Self { status: StatusCode::BAD_REQUEST, message: msg.into() }
+        Self {
+            status: StatusCode::BAD_REQUEST,
+            message: msg.into(),
+        }
     }
     pub fn unauthorized() -> Self {
-        Self { status: StatusCode::UNAUTHORIZED, message: "Sesi tidak valid. Silakan masuk lagi.".into() }
+        Self {
+            status: StatusCode::UNAUTHORIZED,
+            message: "Sesi tidak valid. Silakan masuk lagi.".into(),
+        }
+    }
+    pub fn unauthorized_msg(msg: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::UNAUTHORIZED,
+            message: msg.into(),
+        }
     }
     pub fn forbidden(msg: impl Into<String>) -> Self {
-        Self { status: StatusCode::FORBIDDEN, message: msg.into() }
+        Self {
+            status: StatusCode::FORBIDDEN,
+            message: msg.into(),
+        }
     }
     pub fn not_found(msg: impl Into<String>) -> Self {
-        Self { status: StatusCode::NOT_FOUND, message: msg.into() }
+        Self {
+            status: StatusCode::NOT_FOUND,
+            message: msg.into(),
+        }
+    }
+    pub fn locked(msg: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::LOCKED,
+            message: msg.into(),
+        }
     }
     pub fn service_unavailable(msg: impl Into<String>) -> Self {
-        Self { status: StatusCode::SERVICE_UNAVAILABLE, message: msg.into() }
+        Self {
+            status: StatusCode::SERVICE_UNAVAILABLE,
+            message: msg.into(),
+        }
     }
     pub fn bad_gateway(msg: impl Into<String>) -> Self {
-        Self { status: StatusCode::BAD_GATEWAY, message: msg.into() }
+        Self {
+            status: StatusCode::BAD_GATEWAY,
+            message: msg.into(),
+        }
+    }
+    pub fn internal(msg: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::INTERNAL_SERVER_ERROR,
+            message: msg.into(),
+        }
     }
 }
 
@@ -89,458 +146,118 @@ impl IntoResponse for ApiError {
     }
 }
 
-type ApiResult<T> = Result<T, ApiError>;
+pub type ApiResult<T> = Result<T, ApiError>;
+
+pub(crate) fn db_err(e: impl std::fmt::Display) -> ApiError {
+    ApiError::internal(format!("Gagal memproses data di server: {e}"))
+}
 
 pub fn router(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/api/health", get(health))
-        .route("/api/login", post(login))
-        .route("/api/logout", post(logout))
-        .route("/api/bootstrap", get(bootstrap))
-        .route("/api/kejadian", post(create_kejadian))
-        .route("/api/tindak-lanjut/{id}/selesai", post(selesai_tindak_lanjut))
-        .route("/api/kasus", get(list_kasus))
-        .route("/api/kasus/{id}", get(detail_kasus))
-        .route("/api/kasus/{id}/selesai", post(selesai_kasus))
-        .route("/api/ai/ringkasan", post(ai_ringkasan))
-        .route("/api/ai/pesan-orang-tua", post(ai_pesan_orang_tua))
+        .route("/api/login", post(handlers_auth::login))
+        .route("/api/logout", post(handlers_auth::logout))
+        .route("/api/change-pin", post(handlers_auth::change_pin))
+        .route("/api/bootstrap", get(handlers_auth::bootstrap))
+        .route("/api/beranda", get(handlers_auth::beranda))
+        .route("/api/jadwal", get(handlers_auth::jadwal))
+        .route("/api/sesi/{jadwal_id}", get(handlers_akademik::get_sesi))
+        .route(
+            "/api/sesi/{jadwal_id}/absensi",
+            post(handlers_akademik::simpan_absensi),
+        )
+        .route(
+            "/api/sesi/{jadwal_id}/koreksi",
+            post(handlers_akademik::koreksi_absensi),
+        )
+        .route("/api/siswa/{student_id}", get(handlers_akademik::profil_siswa))
+        .route(
+            "/api/siswa/{student_id}/rapor",
+            get(handlers_akademik::get_rapor),
+        )
+        .route(
+            "/api/siswa/{student_id}/rapor/sahkan",
+            post(handlers_akademik::sahkan_rapor),
+        )
+        .route("/api/nilai", post(handlers_akademik::simpan_nilai))
+        .route(
+            "/api/nilai/{nilai_id}/setujui-deskripsi",
+            post(handlers_akademik::setujui_deskripsi),
+        )
+        .route(
+            "/api/nilai/{nilai_id}/koreksi",
+            post(handlers_akademik::koreksi_nilai),
+        )
+        .route(
+            "/api/nilai/{nilai_id}/minta-koreksi",
+            post(handlers_akademik::minta_koreksi_nilai),
+        )
+        .route("/api/saran-orbit", get(handlers_orbit::list_saran))
+        .route(
+            "/api/saran-orbit/{id}/setujui",
+            post(handlers_orbit::setujui_saran),
+        )
+        .route("/api/saran-orbit/{id}/edit", post(handlers_orbit::edit_saran))
+        .route(
+            "/api/saran-orbit/{id}/tolak",
+            post(handlers_orbit::tolak_saran),
+        )
+        .route("/api/orbit/tanya", post(handlers_orbit::tanya_orbit))
+        .route("/api/ruang-bk", get(handlers_orbit::ruang_bk))
+        .route(
+            "/api/rencana-pendampingan/{id}/selesai",
+            post(handlers_orbit::selesai_rencana),
+        )
+        .route(
+            "/api/bk/konseling",
+            post(handlers_orbit::tambah_konseling),
+        )
+        .route(
+            "/api/admin/reset-pin",
+            post(handlers_auth::admin_reset_pin),
+        )
+        .route(
+            "/api/admin/demo-clock",
+            post(handlers_auth::admin_demo_clock),
+        )
+        .method_not_allowed_fallback(method_not_allowed)
+        .fallback(route_not_found)
         .with_state(state)
 }
 
-fn require(state: &AppState, headers: &HeaderMap) -> ApiResult<Session> {
-    let token = bearer_token(headers).ok_or_else(ApiError::unauthorized)?;
-    state.sessions.get(&token).ok_or_else(ApiError::unauthorized)
+async fn health() -> Json<Value> {
+    Json(json!({ "ok": true, "app": "orbita-server" }))
 }
 
-async fn health() -> Json<serde_json::Value> {
-    Json(json!({ "ok": true, "app": "starlord-server" }))
-}
-
-async fn login(State(state): State<Arc<AppState>>, Json(body): Json<LoginReq>) -> ApiResult<Json<LoginRes>> {
-    let username = body.username.trim().to_lowercase();
-    let found: Option<(String, String, String)> = {
-        let conn = state.db.lock().unwrap();
-        conn.query_row(
-            "SELECT pin_hash, role, nama FROM users WHERE username = ?1",
-            params![username],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
-        .ok()
-    };
-    let Some((pin_hash, role_str, nama)) = found else {
-        return Err(ApiError {
-            status: StatusCode::UNAUTHORIZED,
-            message: "Username atau PIN salah.".into(),
-        });
-    };
-    if !verify_pin(&body.pin, &pin_hash) {
-        return Err(ApiError {
-            status: StatusCode::UNAUTHORIZED,
-            message: "Username atau PIN salah.".into(),
-        });
+async fn method_not_allowed() -> ApiError {
+    ApiError {
+        status: StatusCode::METHOD_NOT_ALLOWED,
+        message: "Metode HTTP tidak didukung untuk endpoint ini.".into(),
     }
-    let role = Role::parse(&role_str).ok_or_else(ApiError::unauthorized)?;
-    let token = state.sessions.create(Session { username: username.clone(), role, nama: nama.clone() });
-    Ok(Json(LoginRes { token, username, nama, role: role.as_str().to_string() }))
 }
 
-async fn logout(State(state): State<Arc<AppState>>, headers: HeaderMap) -> ApiResult<Json<serde_json::Value>> {
-    if let Some(token) = bearer_token(&headers) {
-        state.sessions.remove(&token);
-    }
-    Ok(Json(json!({ "ok": true })))
-}
-
-async fn bootstrap(State(state): State<Arc<AppState>>, headers: HeaderMap) -> ApiResult<Json<Bootstrap>> {
-    let session = require(&state, &headers)?;
-    let conn = state.db.lock().unwrap();
-    let data = load_bootstrap(&conn, session.role, &session.nama).map_err(|e| ApiError {
-        status: StatusCode::INTERNAL_SERVER_ERROR,
-        message: format!("Gagal membaca data: {e}"),
-    })?;
-    Ok(Json(data))
-}
-
-fn load_bootstrap(conn: &Connection, role: Role, nama: &str) -> rusqlite::Result<Bootstrap> {
-    let students = load_students(conn)?;
-    let kejadian = load_kejadian(conn, None)?;
-    let tindak_lanjut = load_tindak_lanjut(conn, None)?;
-    let absensi = load_absensi(conn)?;
-    let kontak = load_kontak(conn)?;
-
-    // Keberadaan catatan konseling boleh diketahui semua peran (hanya id siswa).
-    let mut stmt = conn.prepare("SELECT DISTINCT student_id FROM konseling")?;
-    let punya_konseling: Vec<String> = stmt
-        .query_map([], |r| r.get(0))?
-        .filter_map(|r| r.ok())
-        .collect();
-
-    // Isi konseling dan kasus hanya untuk BK. Peran lain tidak pernah menerimanya.
-    let (konseling, kasus) = if role.can_read_konseling() {
-        (load_konseling(conn)?, load_kasus(conn)?)
-    } else {
-        (Vec::new(), Vec::new())
-    };
-
-    Ok(Bootstrap {
-        role: role.as_str().to_string(),
-        nama: nama.to_string(),
-        hari_ini: db::HARI_INI.to_string(),
-        students,
-        kejadian,
-        tindak_lanjut,
-        konseling,
-        kasus,
-        absensi,
-        kontak,
-        punya_konseling,
-        kelas_wali: if matches!(role, Role::WaliKelas) { Some("7A".to_string()) } else { None },
-    })
-}
-
-fn load_students(conn: &Connection) -> rusqlite::Result<Vec<Student>> {
-    let mut stmt = conn.prepare("SELECT id, name, kelas FROM students ORDER BY rowid")?;
-    let rows = stmt.query_map([], |r| {
-        Ok(Student { id: r.get(0)?, name: r.get(1)?, kelas: r.get(2)? })
-    })?;
-    rows.collect()
-}
-
-fn load_kejadian(conn: &Connection, student_id: Option<&str>) -> rusqlite::Result<Vec<Kejadian>> {
-    let mut out = Vec::new();
-    let map = |r: &rusqlite::Row| -> rusqlite::Result<Kejadian> {
-        Ok(Kejadian {
-            id: r.get(0)?,
-            student_id: r.get(1)?,
-            jenis: r.get(2)?,
-            catatan: r.get(3)?,
-            waktu: r.get(4)?,
-            pencatat: r.get(5)?,
-            perlu_tindak_lanjut: r.get::<_, i64>(6)? != 0,
-        })
-    };
-    match student_id {
-        Some(sid) => {
-            let mut stmt = conn.prepare(
-                "SELECT id, student_id, jenis, catatan, waktu, pencatat, perlu_tindak_lanjut
-                 FROM kejadian WHERE student_id = ?1 ORDER BY rowid DESC",
-            )?;
-            for row in stmt.query_map(params![sid], map)? {
-                out.push(row?);
-            }
-        }
-        None => {
-            let mut stmt = conn.prepare(
-                "SELECT id, student_id, jenis, catatan, waktu, pencatat, perlu_tindak_lanjut
-                 FROM kejadian ORDER BY rowid DESC",
-            )?;
-            for row in stmt.query_map([], map)? {
-                out.push(row?);
-            }
-        }
-    }
-    Ok(out)
-}
-
-fn load_tindak_lanjut(conn: &Connection, student_id: Option<&str>) -> rusqlite::Result<Vec<TindakLanjut>> {
-    let mut out = Vec::new();
-    let map = |r: &rusqlite::Row| -> rusqlite::Result<TindakLanjut> {
-        Ok(TindakLanjut {
-            id: r.get(0)?,
-            student_id: r.get(1)?,
-            deskripsi: r.get(2)?,
-            selesai: r.get::<_, i64>(3)? != 0,
-        })
-    };
-    match student_id {
-        Some(sid) => {
-            let mut stmt = conn.prepare(
-                "SELECT id, student_id, deskripsi, selesai FROM tindak_lanjut
-                 WHERE student_id = ?1 ORDER BY rowid",
-            )?;
-            for row in stmt.query_map(params![sid], map)? {
-                out.push(row?);
-            }
-        }
-        None => {
-            let mut stmt = conn.prepare(
-                "SELECT id, student_id, deskripsi, selesai FROM tindak_lanjut ORDER BY rowid",
-            )?;
-            for row in stmt.query_map([], map)? {
-                out.push(row?);
-            }
-        }
-    }
-    Ok(out)
-}
-
-fn load_konseling(conn: &Connection) -> rusqlite::Result<Vec<Konseling>> {
-    let mut stmt = conn.prepare("SELECT id, student_id, tanggal, isi FROM konseling ORDER BY rowid")?;
-    let rows = stmt.query_map([], |r| {
-        Ok(Konseling { id: r.get(0)?, student_id: r.get(1)?, tanggal: r.get(2)?, isi: r.get(3)? })
-    })?;
-    rows.collect()
-}
-
-fn load_kasus(conn: &Connection) -> rusqlite::Result<Vec<Kasus>> {
-    let mut stmt = conn.prepare("SELECT id, student_id, judul, status, sesi_json FROM kasus ORDER BY rowid")?;
-    let rows = stmt.query_map([], |r| {
-        let sesi_json: String = r.get(4)?;
-        let sesi_konseling: Vec<String> = serde_json::from_str(&sesi_json).unwrap_or_default();
-        Ok(Kasus {
-            id: r.get(0)?,
-            student_id: r.get(1)?,
-            judul: r.get(2)?,
-            status: r.get(3)?,
-            sesi_konseling,
-        })
-    })?;
-    rows.collect()
-}
-
-fn load_absensi(conn: &Connection) -> rusqlite::Result<Vec<Absensi>> {
-    let mut stmt = conn.prepare("SELECT student_id, hadir, tidak_hadir FROM absensi ORDER BY rowid")?;
-    let rows = stmt.query_map([], |r| {
-        Ok(Absensi { student_id: r.get(0)?, hadir: r.get(1)?, tidak_hadir: r.get(2)? })
-    })?;
-    rows.collect()
-}
-
-fn load_kontak(conn: &Connection) -> rusqlite::Result<Vec<KontakOrangTua>> {
-    let mut stmt = conn.prepare("SELECT student_id, nama, telp FROM kontak ORDER BY rowid")?;
-    let rows = stmt.query_map([], |r| {
-        Ok(KontakOrangTua { student_id: r.get(0)?, nama: r.get(1)?, telp: r.get(2)? })
-    })?;
-    rows.collect()
-}
-
-fn jam_wib() -> String {
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    let wib = (secs + 7 * 3600) % 86_400;
-    format!("{:02}:{:02}", wib / 3600, (wib % 3600) / 60)
-}
-
-async fn create_kejadian(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    body: Result<Json<KejadianReq>, axum::extract::rejection::JsonRejection>,
-) -> ApiResult<(StatusCode, Json<Kejadian>)> {
-    let session = require(&state, &headers)?;
-    let Json(body) = body.map_err(|e| ApiError::bad_request(e.body_text()))?;
-    let catatan = body.catatan.trim().to_string();
-    if !["Pelanggaran", "Prestasi", "Lainnya"].contains(&body.jenis.as_str()) {
-        return Err(ApiError::bad_request("Jenis kejadian tidak dikenal."));
-    }
-    if catatan.is_empty() || catatan.chars().count() > 300 {
-        return Err(ApiError::bad_request("Catatan wajib diisi (maksimal 300 karakter)."));
-    }
-    let conn = state.db.lock().unwrap();
-    let exists: i64 = conn
-        .query_row("SELECT COUNT(*) FROM students WHERE id = ?1", params![body.student_id], |r| r.get(0))
-        .unwrap_or(0);
-    if exists == 0 {
-        return Err(ApiError::bad_request("Siswa tidak ditemukan."));
-    }
-    let last: i64 = conn
-        .query_row(
-            "SELECT COALESCE(MAX(CAST(SUBSTR(id, 2) AS INTEGER)), 0) FROM kejadian WHERE id LIKE 'k%'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap_or(0);
-    let kejadian = Kejadian {
-        id: format!("k{}", last + 1),
-        student_id: body.student_id,
-        jenis: body.jenis,
-        catatan,
-        waktu: format!("{} {}", db::HARI_INI, jam_wib()),
-        pencatat: session.role.pencatat().to_string(),
-        perlu_tindak_lanjut: body.perlu_tindak_lanjut,
-    };
-    conn.execute(
-        "INSERT INTO kejadian (id, student_id, jenis, catatan, waktu, pencatat, perlu_tindak_lanjut)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-        params![
-            kejadian.id,
-            kejadian.student_id,
-            kejadian.jenis,
-            kejadian.catatan,
-            kejadian.waktu,
-            kejadian.pencatat,
-            kejadian.perlu_tindak_lanjut as i32
-        ],
-    )
-    .map_err(|e| ApiError { status: StatusCode::INTERNAL_SERVER_ERROR, message: format!("Gagal menyimpan: {e}") })?;
-    Ok((StatusCode::CREATED, Json(kejadian)))
-}
-
-async fn selesai_tindak_lanjut(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    Path(id): Path<String>,
-) -> ApiResult<Json<TindakLanjut>> {
-    let _session = require(&state, &headers)?;
-    let conn = state.db.lock().unwrap();
-    let changed = conn
-        .execute("UPDATE tindak_lanjut SET selesai = 1 WHERE id = ?1", params![id])
-        .map_err(|e| ApiError { status: StatusCode::INTERNAL_SERVER_ERROR, message: format!("Gagal menyimpan: {e}") })?;
-    if changed == 0 {
-        return Err(ApiError::not_found("Tindak lanjut tidak ditemukan."));
-    }
-    let row = conn
-        .query_row(
-            "SELECT id, student_id, deskripsi, selesai FROM tindak_lanjut WHERE id = ?1",
-            params![id],
-            |r| {
-                Ok(TindakLanjut {
-                    id: r.get(0)?,
-                    student_id: r.get(1)?,
-                    deskripsi: r.get(2)?,
-                    selesai: r.get::<_, i64>(3)? != 0,
-                })
-            },
-        )
-        .map_err(|_| ApiError::not_found("Tindak lanjut tidak ditemukan."))?;
-    Ok(Json(row))
-}
-
-async fn list_kasus(State(state): State<Arc<AppState>>, headers: HeaderMap) -> ApiResult<Json<Vec<Kasus>>> {
-    let session = require(&state, &headers)?;
-    if !session.role.can_read_konseling() {
-        return Err(ApiError::forbidden("Hanya BK yang boleh membuka daftar kasus."));
-    }
-    let conn = state.db.lock().unwrap();
-    let data = load_kasus(&conn).map_err(|e| ApiError {
-        status: StatusCode::INTERNAL_SERVER_ERROR,
-        message: format!("Gagal membaca kasus: {e}"),
-    })?;
-    Ok(Json(data))
-}
-
-async fn detail_kasus(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    Path(id): Path<String>,
-) -> ApiResult<Json<Kasus>> {
-    let session = require(&state, &headers)?;
-    if !session.role.can_read_konseling() {
-        return Err(ApiError::forbidden("Hanya BK yang boleh membuka detail kasus."));
-    }
-    let conn = state.db.lock().unwrap();
-    let data = load_kasus(&conn).map_err(|e| ApiError {
-        status: StatusCode::INTERNAL_SERVER_ERROR,
-        message: format!("Gagal membaca kasus: {e}"),
-    })?;
-    data.into_iter()
-        .find(|k| k.id == id)
-        .map(Json)
-        .ok_or_else(|| ApiError::not_found("Kasus tidak ditemukan."))
-}
-
-async fn selesai_kasus(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    Path(id): Path<String>,
-) -> ApiResult<Json<Kasus>> {
-    let session = require(&state, &headers)?;
-    if !session.role.can_read_konseling() {
-        return Err(ApiError::forbidden("Hanya BK yang boleh menutup kasus."));
-    }
-    let conn = state.db.lock().unwrap();
-    let changed = conn
-        .execute("UPDATE kasus SET status = 'Selesai' WHERE id = ?1", params![id])
-        .map_err(|e| ApiError { status: StatusCode::INTERNAL_SERVER_ERROR, message: format!("Gagal menyimpan: {e}") })?;
-    if changed == 0 {
-        return Err(ApiError::not_found("Kasus tidak ditemukan."));
-    }
-    let data = load_kasus(&conn).map_err(|e| ApiError {
-        status: StatusCode::INTERNAL_SERVER_ERROR,
-        message: format!("Gagal membaca kasus: {e}"),
-    })?;
-    data.into_iter()
-        .find(|k| k.id == id)
-        .map(Json)
-        .ok_or_else(|| ApiError::not_found("Kasus tidak ditemukan."))
-}
-
-async fn run_ai(state: Arc<AppState>, session: Session, student_id: String, kind: ai::AiKind) -> ApiResult<Json<AiRes>> {
-    if matches!(kind, ai::AiKind::PesanOrangTua) && !matches!(session.role, Role::WaliKelas | Role::Bk) {
-        return Err(ApiError::forbidden(
-            "Hanya wali kelas dan BK yang bisa membuat draf pesan orang tua.",
-        ));
-    }
-    let api_key = state
-        .api_key
-        .clone()
-        .filter(|k| !k.trim().is_empty())
-        .ok_or_else(|| {
-            ApiError::service_unavailable(
-                "AI belum dikonfigurasi: set VIKEY_API_KEY di server lalu jalankan ulang server.",
-            )
-        })?;
-    if state.model.trim().is_empty() {
-        return Err(ApiError::service_unavailable(
-            "AI belum dikonfigurasi: set VIKEY_MODEL di server (pilih ID dari GET https://api.vikey.ai/v1/models) lalu jalankan ulang server.",
-        ));
-    }
-    let (name, context) = {
-        let conn = state.db.lock().unwrap();
-        let name = ai::student_name(&conn, &student_id).map_err(ApiError::not_found)?;
-        let context = ai::context_for(&conn, &student_id).map_err(ApiError::not_found)?;
-        (name, context)
-    };
-    // Nama siswa tidak ikut dikirim ke Vikey; konseling juga tidak pernah ada di context.
-    let prompt_context = ai::anonymize(&context, &name);
-    let text = ai::call_vikey(
-        &state.http,
-        &state.ai_base_url,
-        &api_key,
-        &state.model,
-        ai::system_prompt(kind),
-        &ai::user_prompt(kind, &prompt_context),
-    )
-    .await
-    .map_err(ApiError::bad_gateway)?;
-    let draft = ai::restore_name(&text, &name);
-    Ok(Json(AiRes { draft, label: ai::AI_LABEL }))
-}
-
-async fn ai_ringkasan(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    body: Result<Json<StudentReq>, axum::extract::rejection::JsonRejection>,
-) -> ApiResult<Json<AiRes>> {
-    let session = require(&state, &headers)?;
-    let Json(body) = body.map_err(|e| ApiError::bad_request(e.body_text()))?;
-    run_ai(state, session, body.student_id, ai::AiKind::Ringkasan).await
-}
-
-async fn ai_pesan_orang_tua(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    body: Result<Json<StudentReq>, axum::extract::rejection::JsonRejection>,
-) -> ApiResult<Json<AiRes>> {
-    let session = require(&state, &headers)?;
-    let Json(body) = body.map_err(|e| ApiError::bad_request(e.body_text()))?;
-    run_ai(state, session, body.student_id, ai::AiKind::PesanOrangTua).await
+async fn route_not_found() -> ApiError {
+    ApiError::not_found("Endpoint tidak ditemukan.")
 }
 
 /// Buka database di path tertentu (atau `:memory:`), buat skema, dan seed data fiktif.
+/// Database lama dengan versi skema berbeda akan direset otomatis lalu di-seed ulang.
 pub fn open_database(path: &str) -> rusqlite::Result<Connection> {
+    open_database_at(path, clock::real_now_unix())
+}
+
+/// Sama seperti `open_database`, tetapi waktu acuan seed bisa ditentukan (demo clock).
+pub fn open_database_at(path: &str, now_unix: i64) -> rusqlite::Result<Connection> {
     let mut conn = Connection::open(path)?;
     db::init_schema(&conn)?;
-    db::seed_if_empty(&mut conn)?;
+    db::seed_if_empty(&mut conn, now_unix)?;
     Ok(conn)
 }
 
-/// Helper untuk test: state dengan database in-memory tanpa kunci AI.
+/// Helper untuk test: database in-memory, jam demo 08:00 WIB, tanpa kunci AI.
 pub fn test_state() -> Arc<AppState> {
     let conn = open_database(":memory:").expect("db");
-    AppState::new(conn, None, ai::DEFAULT_MODEL.to_string())
+    let state = AppState::new(conn, None, ai::DEFAULT_MODEL.to_string());
+    state.clock.set_jam("08:00").expect("jam demo");
+    state
 }
-
-#[allow(dead_code)]
-pub type SessionMap = HashMap<String, Session>;

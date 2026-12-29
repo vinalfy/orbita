@@ -1,487 +1,901 @@
-//! Test hak akses per peran: memastikan non-BK tidak pernah menerima isi
-//! konseling dari endpoint mana pun, dan endpoint khusus BK menolak peran lain.
+//! Test autentikasi, hak akses per peran, isolasi konseling, rapor/nilai,
+//! sesi kelas, demo clock, endpoint admin, dan reset skema database lama.
 
-use std::sync::{Arc, Mutex};
+mod common;
 
-use axum::body::Body;
-use axum::http::{header, Method, Request, StatusCode};
-use axum::routing::post;
-use axum::{Json, Router};
-use http_body_util::BodyExt;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use axum::http::{Method, StatusCode};
+use rusqlite::Connection;
 use serde_json::{json, Value};
-use tower::ServiceExt;
 
-use starlord_server::{ai, open_database, router, test_state, AppState};
+use common::{app_with, assert_no_counseling, json, login, login_settled, login_value, send, send_raw_json};
+use starlord_server::{ai, db, open_database, test_state, AppState};
 
-const COUNSELING_MARKERS: [&str; 5] = [
-    "kesulitan berkonsentrasi",
-    "kecemasan menjelang ujian",
-    "teknik relaksasi",
-    "Perilaku mengganggu di kelas",
-    "14:00",
-];
+#[tokio::test]
+async fn health_login_dan_akun_seed() {
+    let state = test_state();
+    let app = app_with(state);
+    let (status, body) = send(&app, Method::GET, "/api/health", None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json(&body)["ok"], true);
 
-fn app_with(state: Arc<AppState>) -> Router {
-    router(state)
-}
-
-async fn send(app: &Router, method: Method, uri: &str, token: Option<&str>, body: Option<Value>) -> (StatusCode, String) {
-    let mut builder = Request::builder().method(method).uri(uri);
-    if let Some(t) = token {
-        builder = builder.header(header::AUTHORIZATION, format!("Bearer {t}"));
+    for (u, pin, roles, must_change) in [
+        ("siti", "111111", vec!["GuruMapel", "WaliKelas"], false),
+        ("budi", "222222", vec!["GuruMapel"], true),
+        ("sari", "333333", vec!["Bk"], false),
+    ] {
+        let v = login_value(&app, u, pin).await;
+        assert_eq!(v["roles"], json!(roles), "roles {u}");
+        assert_eq!(v["must_change_pin"], must_change, "must_change_pin {u}");
+        assert!(v["token"].as_str().unwrap().len() >= 32);
+        assert!(v.get("pin").is_none());
+        assert!(!v.to_string().contains("pin_hash"));
     }
-    let req = match body {
-        Some(v) => builder
-            .header(header::CONTENT_TYPE, "application/json")
-            .body(Body::from(v.to_string()))
-            .unwrap(),
-        None => builder.body(Body::empty()).unwrap(),
-    };
-    let resp = app.clone().oneshot(req).await.unwrap();
-    let status = resp.status();
-    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
-    (status, String::from_utf8_lossy(&bytes).to_string())
-}
 
-async fn login(app: &Router, username: &str, pin: &str) -> String {
     let (status, body) = send(
-        app,
+        &app,
         Method::POST,
         "/api/login",
         None,
-        Some(json!({ "username": username, "pin": pin })),
+        Some(json!({ "username": "siti", "pin": "000000" })),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "login {username} gagal: {body}");
-    let v: Value = serde_json::from_str(&body).unwrap();
-    v["token"].as_str().unwrap().to_string()
-}
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert!(json(&body)["error"].as_str().unwrap().contains("salah"));
 
-fn assert_no_counseling(body: &str) {
-    for marker in COUNSELING_MARKERS {
-        assert!(!body.contains(marker), "bocor konten konseling: {marker}");
-    }
+    let (status, body) = send(
+        &app,
+        Method::POST,
+        "/api/login",
+        None,
+        Some(json!({ "username": "siti", "pin": "123" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(json(&body).get("error").is_some());
 }
 
 #[tokio::test]
-async fn login_per_peran_dan_pin_salah() {
+async fn budi_wajib_ganti_pin_dan_bootstrap_tetap_boleh() {
     let app = app_with(test_state());
-    for (u, p, role) in [("guru", "1111", "GuruMapel"), ("wali", "2222", "WaliKelas"), ("bk", "3333", "Bk")] {
-        let (status, body) = send(
+    let v = login_value(&app, "budi", "222222").await;
+    let token = v["token"].as_str().unwrap().to_string();
+    assert_eq!(v["must_change_pin"], true);
+
+    let (status, body) = send(&app, Method::GET, "/api/bootstrap", Some(&token), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let boot = json(&body);
+    assert_eq!(boot["must_change_pin"], true);
+    assert_eq!(boot["roles"], json!(["GuruMapel"]));
+
+    for (method, uri) in [
+        (Method::GET, "/api/beranda"),
+        (Method::GET, "/api/jadwal"),
+        (Method::GET, "/api/saran-orbit"),
+        (Method::GET, "/api/siswa/s1"),
+    ] {
+        let (status, body) = send(&app, method.clone(), uri, Some(&token), None).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{method} {uri}: {body}");
+        assert!(json(&body)["error"].as_str().unwrap().contains("PIN"));
+    }
+
+    let (status, body) = send(
+        &app,
+        Method::POST,
+        "/api/change-pin",
+        Some(&token),
+        Some(json!({ "pin_baru": "12345" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+
+    let (status, body) = send(
+        &app,
+        Method::POST,
+        "/api/change-pin",
+        Some(&token),
+        Some(json!({ "pin_baru": "654321" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // Token yang sama langsung aktif setelah ganti PIN.
+    let (status, body) = send(&app, Method::GET, "/api/beranda", Some(&token), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let (status, body) = send(&app, Method::POST, "/api/logout", Some(&token), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, _) = send(&app, Method::GET, "/api/bootstrap", Some(&token), None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn pin_salah_lima_kali_terkunci_dan_pulih_setelah_lima_menit() {
+    let state = test_state();
+    let app = app_with(state.clone());
+    for attempt in 1..=4 {
+        let (status, _) = send(
             &app,
             Method::POST,
             "/api/login",
             None,
-            Some(json!({ "username": u, "pin": p })),
+            Some(json!({ "username": "budi", "pin": "000000" })),
         )
         .await;
-        assert_eq!(status, StatusCode::OK);
-        let v: Value = serde_json::from_str(&body).unwrap();
-        assert_eq!(v["role"], role);
-        assert!(v["token"].as_str().unwrap().len() >= 32);
-        assert!(v.get("pin").is_none(), "PIN tidak boleh dikembalikan");
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "percobaan {attempt}");
     }
-    let (status, _) = send(
+    let (status, body) = send(
         &app,
         Method::POST,
         "/api/login",
         None,
-        Some(json!({ "username": "guru", "pin": "9999" })),
+        Some(json!({ "username": "budi", "pin": "000000" })),
     )
     .await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
-    let (status, _) = send(
+    assert_eq!(status, StatusCode::LOCKED);
+    assert!(json(&body)["error"].as_str().unwrap().to_lowercase().contains("kunci"));
+
+    // PIN benar pun ditolak selama terkunci.
+    let (status, body) = send(
         &app,
         Method::POST,
         "/api/login",
         None,
-        Some(json!({ "username": "tidakada", "pin": "1111" })),
+        Some(json!({ "username": "budi", "pin": "222222" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::LOCKED, "{body}");
+
+    // Majukan demo clock 5 menit + 1 detik dari waktu demo saat ini.
+    let base = state.clock.offset();
+    state.clock.set_offset(base + 301);
+    let v = login_value(&app, "budi", "222222").await;
+    assert_eq!(v["must_change_pin"], true);
+}
+
+#[tokio::test]
+async fn admin_reset_pin_dan_demo_clock() {
+    let conn = open_database(":memory:").unwrap();
+    let state = AppState::new_with_config(
+        conn,
+        None,
+        String::new(),
+        ai::DEFAULT_BASE_URL.to_string(),
+        0,
+        Some("admin-rahasia-uji".into()),
+    );
+    state.clock.set_jam("08:00").unwrap();
+    let app = app_with(state.clone());
+
+    let siti = login(&app, "siti", "111111").await;
+    let (status, _) = send(
+        &app,
+        Method::POST,
+        "/api/admin/reset-pin",
+        None,
+        Some(json!({ "username": "budi", "pin_baru": "654321" })),
     )
     .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
-}
 
-#[tokio::test]
-async fn non_bk_tidak_pernah_menerima_konseling() {
-    let app = app_with(test_state());
-    for (u, p) in [("guru", "1111"), ("wali", "2222")] {
-        let token = login(&app, u, p).await;
-        let (status, body) = send(&app, Method::GET, "/api/bootstrap", Some(&token), None).await;
-        assert_eq!(status, StatusCode::OK);
-        assert_no_counseling(&body);
-        let v: Value = serde_json::from_str(&body).unwrap();
-        assert_eq!(v["konseling"].as_array().unwrap().len(), 0, "{u} tidak boleh menerima isi konseling");
-        assert_eq!(v["kasus"].as_array().unwrap().len(), 0, "{u} tidak boleh menerima kasus");
-        let ids: Vec<&str> = v["punya_konseling"].as_array().unwrap().iter().map(|x| x.as_str().unwrap()).collect();
-        assert!(ids.contains(&"s10") && ids.contains(&"s13"));
-        assert_eq!(v["students"].as_array().unwrap().len(), 18);
-    }
-}
-
-#[tokio::test]
-async fn bk_menerima_konseling_lengkap() {
-    let app = app_with(test_state());
-    let token = login(&app, "bk", "3333").await;
-    let (status, body) = send(&app, Method::GET, "/api/bootstrap", Some(&token), None).await;
-    assert_eq!(status, StatusCode::OK);
-    let v: Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(v["konseling"].as_array().unwrap().len(), 2);
-    assert_eq!(v["kasus"].as_array().unwrap().len(), 2);
-    assert!(body.contains("kesulitan berkonsentrasi"));
-    assert!(body.contains("kecemasan menjelang ujian"));
-}
-
-#[tokio::test]
-async fn tanpa_token_ditolak() {
-    let app = app_with(test_state());
-    for (method, uri) in [
-        (Method::GET, "/api/bootstrap"),
-        (Method::GET, "/api/kasus"),
-        (Method::POST, "/api/kejadian"),
-        (Method::POST, "/api/ai/ringkasan"),
-        (Method::POST, "/api/ai/pesan-orang-tua"),
-    ] {
-        let (status, _) = send(&app, method.clone(), uri, None, Some(json!({}))).await;
-        assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {uri}");
-    }
-    let (status, _) = send(&app, Method::GET, "/api/bootstrap", Some("token-palsu"), None).await;
+    let (status, _) = send(
+        &app,
+        Method::POST,
+        "/api/admin/reset-pin",
+        Some("token-salah"),
+        Some(json!({ "username": "budi", "pin_baru": "654321" })),
+    )
+    .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
-}
-
-#[tokio::test]
-async fn endpoint_kasus_hanya_untuk_bk() {
-    let app = app_with(test_state());
-    let guru = login(&app, "guru", "1111").await;
-    let wali = login(&app, "wali", "2222").await;
-    let bk = login(&app, "bk", "3333").await;
-
-    for token in [&guru, &wali] {
-        let (status, body) = send(&app, Method::GET, "/api/kasus", Some(token), None).await;
-        assert_eq!(status, StatusCode::FORBIDDEN);
-        assert_no_counseling(&body);
-        let (status, body) = send(&app, Method::GET, "/api/kasus/ks1", Some(token), None).await;
-        assert_eq!(status, StatusCode::FORBIDDEN);
-        assert_no_counseling(&body);
-    }
-
-    let (status, body) = send(&app, Method::GET, "/api/kasus", Some(&bk), None).await;
-    assert_eq!(status, StatusCode::OK);
-    assert!(body.contains("Perilaku mengganggu di kelas"));
-
-    let (status, body) = send(&app, Method::GET, "/api/kasus/ks2", Some(&bk), None).await;
-    assert_eq!(status, StatusCode::OK);
-    assert!(body.contains("Kecemasan menjelang ujian"));
-
-    let (status, _) = send(&app, Method::GET, "/api/kasus/tidak-ada", Some(&bk), None).await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
-
-    // Tutup kasus hanya BK.
-    for token in [&guru, &wali] {
-        let (status, body) = send(&app, Method::POST, "/api/kasus/ks1/selesai", Some(token), None).await;
-        assert_eq!(status, StatusCode::FORBIDDEN);
-        assert_no_counseling(&body);
-    }
-    let (status, body) = send(&app, Method::POST, "/api/kasus/ks1/selesai", Some(&bk), None).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    let closed: Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(closed["status"], "Selesai");
-    let (status, _) = send(&app, Method::POST, "/api/kasus/tidak-ada/selesai", Some(&bk), None).await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
-}
-
-#[tokio::test]
-async fn catat_kejadian_dan_tandai_tindak_lanjut() {
-    let app = app_with(test_state());
-    let guru = login(&app, "guru", "1111").await;
 
     let (status, body) = send(
         &app,
         Method::POST,
-        "/api/kejadian",
-        Some(&guru),
-        Some(json!({
-            "student_id": "s2",
-            "jenis": "Pelanggaran",
-            "catatan": "Tidak mengerjakan tugas rumah",
-            "perlu_tindak_lanjut": true
-        })),
+        "/api/admin/reset-pin",
+        Some("admin-rahasia-uji"),
+        Some(json!({ "username": "budi", "pin_baru": "654321" })),
     )
     .await;
-    assert_eq!(status, StatusCode::CREATED, "{body}");
-    let created: Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(created["pencatat"], "Guru Contoh");
-    assert_eq!(created["perlu_tindak_lanjut"], true);
-    assert!(created["waktu"].as_str().unwrap().starts_with("Sen, 29 Des "));
+    assert_eq!(status, StatusCode::OK, "{body}");
 
-    let (_, boot) = send(&app, Method::GET, "/api/bootstrap", Some(&guru), None).await;
-    let v: Value = serde_json::from_str(&boot).unwrap();
-    let first = &v["kejadian"].as_array().unwrap()[0];
-    assert_eq!(first["catatan"], "Tidak mengerjakan tugas rumah");
-
-    // Validasi
-    let (status, _) = send(
-        &app,
-        Method::POST,
-        "/api/kejadian",
-        Some(&guru),
-        Some(json!({ "student_id": "s2", "jenis": "Pelanggaran", "catatan": "   ", "perlu_tindak_lanjut": false })),
-    )
-    .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    let (status, _) = send(
-        &app,
-        Method::POST,
-        "/api/kejadian",
-        Some(&guru),
-        Some(json!({ "student_id": "s999", "jenis": "Pelanggaran", "catatan": "x", "perlu_tindak_lanjut": false })),
-    )
-    .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-
-    // Tindak lanjut selesai
-    let (status, body) = send(&app, Method::POST, "/api/tindak-lanjut/t1/selesai", Some(&guru), None).await;
+    // Sesi lama siti tetap hidup; reset hanya mencabut sesi budi.
+    let (status, _) = send(&app, Method::GET, "/api/bootstrap", Some(&siti), None).await;
     assert_eq!(status, StatusCode::OK);
-    let tl: Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(tl["selesai"], true);
-    let (_, boot) = send(&app, Method::GET, "/api/bootstrap", Some(&guru), None).await;
-    assert!(boot.contains(r#""id":"t1","student_id":"s2","deskripsi":"Panggil orang tua terkait keterlambatan berulang","selesai":true"#));
-    let (status, _) = send(&app, Method::POST, "/api/tindak-lanjut/t999/selesai", Some(&guru), None).await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let (status, _) = send(
+        &app,
+        Method::POST,
+        "/api/login",
+        None,
+        Some(json!({ "username": "budi", "pin": "222222" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let v = login_value(&app, "budi", "654321").await;
+    assert_eq!(v["must_change_pin"], true);
+    let budi = v["token"].as_str().unwrap().to_string();
+    let (status, body) = send(&app, Method::GET, "/api/bootstrap", Some(&budi), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // Demo clock admin mengubah jam WIB yang dipakai jadwal.
+    let (status, _) = send(
+        &app,
+        Method::POST,
+        "/api/admin/demo-clock",
+        Some("admin-rahasia-uji"),
+        Some(json!({ "jam": "08:40" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let sari = login(&app, "sari", "333333").await;
+    let (status, body) = send(&app, Method::GET, "/api/jadwal", Some(&sari), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let jadwal = json(&body);
+    assert_eq!(jadwal[0]["id"], "j2");
+    assert_eq!(jadwal[0]["status"], "Berlangsung");
+
+    let (status, body) = send(
+        &app,
+        Method::POST,
+        "/api/admin/demo-clock",
+        Some("admin-rahasia-uji"),
+        Some(json!({ "jam": "25:00" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(json(&body)["error"].as_str().unwrap().contains("HH:MM"));
+
+    let (status, body) = send(
+        &app,
+        Method::POST,
+        "/api/admin/demo-clock",
+        Some("admin-rahasia-uji"),
+        Some(json!({ "jam": "08:00", "offset_secs": 60 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(json(&body)["error"].as_str().unwrap().contains("salah satu"));
+
+    // Tanpa ORBITA_ADMIN_TOKEN endpoint admin 503.
+    let app_tanpa_admin = app_with(test_state());
+    let (status, body) = send(
+        &app_tanpa_admin,
+        Method::POST,
+        "/api/admin/demo-clock",
+        Some("apa-saja"),
+        Some(json!({ "jam": "08:00" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(json(&body)["error"].as_str().unwrap().contains("ORBITA_ADMIN_TOKEN"));
 }
 
 #[tokio::test]
-async fn ai_hak_akses_dan_pesan_error_tanpa_kunci() {
+async fn seed_status_orbit_dan_rekap_nilai_absensi() {
     let app = app_with(test_state());
-    let guru = login(&app, "guru", "1111").await;
-    let wali = login(&app, "wali", "2222").await;
-    let bk = login(&app, "bk", "3333").await;
+    let siti = login(&app, "siti", "111111").await;
+    let (status, body) = send(&app, Method::GET, "/api/bootstrap", Some(&siti), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let boot = json(&body);
+    assert_eq!(boot["roles"], json!(["GuruMapel", "WaliKelas"]));
+    assert_eq!(boot["kelas_wali"], "XI-2");
+    assert_eq!(boot["guru"]["username"], "siti");
+    assert_eq!(boot["students"].as_array().unwrap().len(), 8);
+    assert_eq!(boot["nilai"].as_array().unwrap().len(), 16);
+    assert_eq!(boot["jadwal"].as_array().unwrap().len(), 1);
+    assert_eq!(boot["jadwal"][0]["id"], "j1");
 
-    // Guru tidak boleh membuat draf pesan orang tua (403 sebelum cek kunci).
+    let find = |id: &str| -> Value {
+        boot["students"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["id"] == id)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(find("s3")["name"], "Vino");
+    assert_eq!(find("s3")["status_orbit"], "PerluTindakLanjut");
+    assert_eq!(find("s4")["name"], "Kemal");
+    assert_eq!(find("s4")["status_orbit"], "PerluPerhatian");
+    assert_eq!(find("s1")["status_orbit"], "Stabil");
+    assert_eq!(find("s2")["status_orbit"], "Stabil");
+    assert!(find("s3")["alasan_orbit"].as_str().unwrap().contains("alpa"));
+
+    let (status, body) = send(&app, Method::GET, "/api/siswa/s3", Some(&siti), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let profile = json(&body);
+    assert_eq!(profile["student"]["id"], "s3");
+    assert_eq!(profile["absensi"]["alpa"], 3);
+    assert_eq!(profile["kontak"]["nama"], "Orang Tua Vino");
+    assert_eq!(profile["punya_konseling"], false);
+    let tik = profile["nilai"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["mapel"] == "TIK")
+        .unwrap()
+        .clone();
+    let akhir = tik["nilai_akhir"].as_f64().unwrap();
+    assert!((akhir - 62.9).abs() < 0.01, "nilai akhir TIK {akhir}");
+    assert_eq!(tik["label"], "Draf AI, periksa dulu");
+    assert_no_counseling(&body);
+
+    // Pemetaan bobot 40% tugas + 25% UTS + 35% UAS dihitung server.
+    let expected = (0.40 * 62.0 + 0.25 * 60.0 + 0.35 * 66.0) as f64;
+    assert!((expected - 62.9).abs() < 0.01);
+}
+
+#[tokio::test]
+async fn isolasi_konseling_dan_ruang_bk() {
+    let app = app_with(test_state());
+    let siti = login(&app, "siti", "111111").await;
+    let sari = login(&app, "sari", "333333").await;
+
+    let (status, body) = send(&app, Method::GET, "/api/bootstrap", Some(&siti), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let boot = json(&body);
+    assert_eq!(boot["konseling"], json!([]));
+    assert_eq!(boot["rujukan"], json!([]));
+    let punya: Vec<&str> = boot["punya_konseling"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert!(punya.contains(&"s1") && punya.contains(&"s6"));
+    assert_no_counseling(&body);
+    let audit_teks = serde_json::to_string(&boot["audit_log"]).unwrap();
+    assert!(!audit_teks.to_lowercase().contains("konseling"));
+
+    let (status, body) = send(&app, Method::GET, "/api/siswa/s1", Some(&siti), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json(&body)["punya_konseling"], true);
+    assert_no_counseling(&body);
+
+    let (status, body) = send(&app, Method::GET, "/api/ruang-bk", Some(&siti), None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(json(&body)["error"].as_str().unwrap().contains("BK"));
+    assert_no_counseling(&body);
+
     let (status, _) = send(
         &app,
         Method::POST,
-        "/api/ai/pesan-orang-tua",
-        Some(&guru),
-        Some(json!({ "student_id": "s10" })),
+        "/api/bk/konseling",
+        Some(&siti),
+        Some(json!({ "student_id": "s2", "topik": "x", "isi": "y" })),
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
 
-    // Tanpa kunci: pesan error jelas, bukan 500.
-    for token in [&guru, &wali, &bk] {
-        let (status, body) = send(
-            &app,
-            Method::POST,
-            "/api/ai/ringkasan",
-            Some(token),
-            Some(json!({ "student_id": "s10" })),
-        )
-        .await;
-        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-        assert!(body.contains("VIKEY_API_KEY"));
-        assert!(!body.contains("ANTHROPIC_API_KEY"));
-    }
-    let (status, body) = send(
-        &app,
-        Method::POST,
-        "/api/ai/pesan-orang-tua",
-        Some(&wali),
-        Some(json!({ "student_id": "s10" })),
-    )
-    .await;
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-    assert!(body.contains("VIKEY_API_KEY"));
-    assert!(!body.contains("ANTHROPIC_API_KEY"));
-}
-
-#[tokio::test]
-async fn ai_tanpa_model_error_jelas_dan_tidak_membocorkan_kunci() {
-    let conn = open_database(":memory:").unwrap();
-    let state = AppState::new_with_base_url(
-        conn,
-        Some("kunci-uji-rahasia".into()),
-        String::new(),
-        "http://127.0.0.1:1".into(),
-    );
-    let app = app_with(state);
-    let guru = login(&app, "guru", "1111").await;
-    let (status, body) = send(
-        &app,
-        Method::POST,
-        "/api/ai/ringkasan",
-        Some(&guru),
-        Some(json!({ "student_id": "s10" })),
-    )
-    .await;
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-    assert!(body.contains("VIKEY_MODEL"));
-    assert!(!body.contains("kunci-uji-rahasia"));
-}
-
-#[test]
-fn nama_siswa_diganti_dan_dikembalikan() {
-    let ctx = "Nama siswa: Joko Contoh\nKelas: 8B\nCatatan: Joko Contoh terlambat";
-    let anon = ai::anonymize(ctx, "Joko Contoh");
-    assert!(!anon.contains("Joko Contoh"));
-    assert!(anon.contains("Nama siswa: Siswa"));
-    assert!(anon.contains("Catatan: Siswa terlambat"));
-
-    let restored = ai::restore_name(
-        "Siswa sering terlambat. Siswa perlu bimbingan.",
-        "Joko Contoh",
-    );
-    assert_eq!(
-        restored,
-        "Joko Contoh sering terlambat. Joko Contoh perlu bimbingan."
-    );
-}
-
-#[derive(Clone)]
-struct Captured {
-    auth: String,
-    body: Value,
-}
-
-async fn start_mock_vikey(
-    response_status: StatusCode,
-    content: &'static str,
-) -> (String, Arc<Mutex<Option<Captured>>>) {
-    let captured: Arc<Mutex<Option<Captured>>> = Arc::new(Mutex::new(None));
-    let cap = captured.clone();
-    let app = Router::new().route(
-        "/chat/completions",
-        post(
-            move |headers: axum::http::HeaderMap, Json(body): Json<Value>| {
-                let cap = cap.clone();
-                async move {
-                    let auth = headers
-                        .get(header::AUTHORIZATION)
-                        .and_then(|v| v.to_str().ok())
-                        .unwrap_or("")
-                        .to_string();
-                    *cap.lock().unwrap() = Some(Captured { auth, body });
-                    (
-                        response_status,
-                        Json(json!({
-                            "id": "chatcmpl-uji",
-                            "object": "chat.completion",
-                            "model": "uji/model",
-                            "choices": [{
-                                "index": 0,
-                                "message": { "role": "assistant", "content": content },
-                                "finish_reason": "stop"
-                            }]
-                        })),
-                    )
-                }
-            },
-        ),
-    );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
-    (format!("http://{addr}"), captured)
-}
-
-#[tokio::test]
-async fn ai_vikey_mengirim_tanpa_nama_dan_konseling_lalu_mengembalikan_nama() {
-    let (base, captured) = start_mock_vikey(
-        StatusCode::OK,
-        "Siswa sering mengganggu teman saat pelajaran. Siswa perlu pendampingan.",
-    )
-    .await;
-    let conn = open_database(":memory:").unwrap();
-    let state = AppState::new_with_base_url(
-        conn,
-        Some("kunci-uji-rahasia".into()),
-        "uji/model".into(),
-        base,
-    );
-    let app = app_with(state);
-    let guru = login(&app, "guru", "1111").await;
+    let (status, body) = send(&app, Method::GET, "/api/bootstrap", Some(&sari), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let boot_bk = json(&body);
+    assert_eq!(boot_bk["konseling"].as_array().unwrap().len(), 2);
+    assert!(body.contains("kesulitan berkonsentrasi"));
+    assert!(body.contains("kecemasan menjelang ujian"));
+    assert_eq!(boot_bk["rujukan"], json!([]));
 
     let (status, body) = send(
         &app,
         Method::POST,
-        "/api/ai/ringkasan",
-        Some(&guru),
-        Some(json!({ "student_id": "s10" })),
+        "/api/bk/konseling",
+        Some(&sari),
+        Some(json!({
+            "student_id": "s2",
+            "topik": "Topik rahasia uji",
+            "isi": "Isi rahasia uji yang tidak boleh bocor"
+        })),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let v: Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(v["label"], "Draf AI, periksa dulu");
-    let draft = v["draft"].as_str().unwrap();
-    assert!(draft.contains("Joko Contoh"), "nama harus dikembalikan: {draft}");
-    assert!(!draft.contains("Siswa"), "placeholder harus diganti: {draft}");
+    let created = json(&body);
+    assert_eq!(created["id"], "c3");
+    assert_eq!(created["konselor"], "Bu Sari, S.Psi.");
+    assert_eq!(created["student_id"], "s2");
 
-    let cap = captured.lock().unwrap().clone().expect("mock Vikey dipanggil");
-    assert_eq!(cap.auth, "Bearer kunci-uji-rahasia");
-    assert_eq!(cap.body["model"], "uji/model");
-    assert_eq!(cap.body["messages"][0]["role"], "system");
-    assert_eq!(cap.body["messages"][1]["role"], "user");
-    let user = cap.body["messages"][1]["content"].as_str().unwrap();
-    assert!(user.contains("Nama siswa: Siswa"));
-    assert!(!user.contains("Joko Contoh"), "nama siswa tidak boleh dikirim");
-    assert_no_counseling(user);
-    assert_no_counseling(&body);
-}
-
-#[test]
-fn model_default_kosong_dan_wajib_diisi() {
-    assert!(ai::DEFAULT_MODEL.trim().is_empty());
-}
-
-#[tokio::test]
-async fn ai_vikey_http_error_jadi_502_tanpa_membocorkan_kunci() {
-    let (base, _) = start_mock_vikey(StatusCode::UNAUTHORIZED, "tidak dipakai").await;
-    let conn = open_database(":memory:").unwrap();
-    let state = AppState::new_with_base_url(
-        conn,
-        Some("kunci-uji-rahasia".into()),
-        "uji/model".into(),
-        base,
-    );
-    let app = app_with(state);
-    let guru = login(&app, "guru", "1111").await;
     let (status, body) = send(
         &app,
         Method::POST,
-        "/api/ai/ringkasan",
-        Some(&guru),
-        Some(json!({ "student_id": "s10" })),
+        "/api/bk/konseling",
+        Some(&sari),
+        Some(json!({ "student_id": "s2", "topik": "", "isi": "" })),
     )
     .await;
-    assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
-    assert!(body.contains("VIKEY_API_KEY"));
-    assert!(body.contains("VIKEY_MODEL"));
-    assert!(!body.contains("kunci-uji-rahasia"));
-}
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
 
-#[tokio::test]
-async fn konteks_ai_tidak_pernah_memuat_konseling() {
-    let conn = open_database(":memory:").unwrap();
-    // s10 (Joko) punya catatan konseling c1 dan kasus ks1.
-    let ctx = ai::context_for(&conn, "s10").unwrap();
-    assert!(ctx.contains("Joko Contoh"));
-    assert!(ctx.contains("Mengganggu teman saat pelajaran berlangsung"));
-    assert!(ctx.contains("Tindak lanjut perilaku di kelas bersama wali kelas"));
-    assert_no_counseling(&ctx);
-
-    let ctx_maya = ai::context_for(&conn, "s13").unwrap();
-    assert!(ctx_maya.contains("Maya Contoh"));
-    assert_no_counseling(&ctx_maya);
-    assert!(!ctx_maya.contains("relaksasi"));
-}
-
-#[tokio::test]
-async fn logout_mematikan_token() {
-    let app = app_with(test_state());
-    let token = login(&app, "guru", "1111").await;
-    let (status, _) = send(&app, Method::POST, "/api/logout", Some(&token), None).await;
+    let (status, body) = send(&app, Method::GET, "/api/bootstrap", Some(&siti), None).await;
     assert_eq!(status, StatusCode::OK);
-    let (status, _) = send(&app, Method::GET, "/api/bootstrap", Some(&token), None).await;
+    assert!(!body.contains("Topik rahasia uji"));
+    assert!(!body.contains("Isi rahasia uji"));
+    assert!(!body.contains("Menambah catatan konseling"));
+    assert_no_counseling(&body);
+
+    let (status, body) = send(&app, Method::GET, "/api/ruang-bk", Some(&sari), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let ruang = json(&body);
+    assert_eq!(ruang["konseling"].as_array().unwrap().len(), 3);
+    assert_eq!(ruang["konseling"][0]["id"], "c3");
+    assert!(body.contains("Isi rahasia uji"));
+    let audit = serde_json::to_string(&ruang["audit_log"]).unwrap();
+    assert!(audit.contains("Menambah catatan konseling"));
+}
+
+#[tokio::test]
+async fn otorisasi_peran_jadwal_nilai_dan_rapor() {
+    let app = app_with(test_state());
+    let siti = login(&app, "siti", "111111").await;
+    let budi = login_settled(&app, "budi", "222222", "654321").await;
+    let sari = login(&app, "sari", "333333").await;
+
+    for (token, id) in [(&siti, "j1"), (&budi, "j3"), (&sari, "j2")] {
+        let (status, body) = send(&app, Method::GET, "/api/jadwal", Some(token), None).await;
+        assert_eq!(status, StatusCode::OK);
+        let list = json(&body);
+        assert_eq!(list.as_array().unwrap().len(), 1, "{id}");
+        assert_eq!(list[0]["id"], id);
+    }
+    let (_, body) = send(&app, Method::GET, "/api/jadwal", Some(&siti), None).await;
+    assert_eq!(json(&body)[0]["status"], "Berlangsung");
+    let (_, body) = send(&app, Method::GET, "/api/jadwal", Some(&sari), None).await;
+    assert_eq!(json(&body)[0]["mode"], "Bk");
+
+    for (token, jid, expect) in [
+        (&siti, "j1", StatusCode::OK),
+        (&siti, "j3", StatusCode::FORBIDDEN),
+        (&sari, "j2", StatusCode::OK),
+        (&sari, "j1", StatusCode::FORBIDDEN),
+        (&budi, "j3", StatusCode::OK),
+        (&budi, "j1", StatusCode::FORBIDDEN),
+    ] {
+        let (status, body) = send(&app, Method::GET, &format!("/api/sesi/{jid}"), Some(token), None).await;
+        assert_eq!(status, expect, "sesi {jid}: {body}");
+    }
+
+    // Nilai yang terlihat: wali melihat semua mapel, guru mapel hanya mapelnya.
+    let (_, body) = send(&app, Method::GET, "/api/bootstrap", Some(&siti), None).await;
+    assert_eq!(json(&body)["nilai"].as_array().unwrap().len(), 16);
+    let (_, body) = send(&app, Method::GET, "/api/bootstrap", Some(&budi), None).await;
+    let nilai_budi = json(&body)["nilai"].as_array().unwrap().clone();
+    assert_eq!(nilai_budi.len(), 8);
+    assert!(nilai_budi.iter().all(|n| n["mapel"] == "Matematika"));
+
+    // Budi tidak boleh mengisi TIK; boleh mengisi Matematika dengan deskripsi template.
+    let (status, body) = send(
+        &app,
+        Method::POST,
+        "/api/nilai",
+        Some(&budi),
+        Some(json!({
+            "student_id": "s1", "mapel": "TIK",
+            "tugas": 80, "uts": 80, "uas": 80, "deskripsi": ""
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+
+    let (status, body) = send(
+        &app,
+        Method::POST,
+        "/api/nilai",
+        Some(&budi),
+        Some(json!({
+            "student_id": "s1", "mapel": "Matematika",
+            "tugas": 90, "uts": 90, "uas": 90, "deskripsi": ""
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let nilai = json(&body);
+    assert_eq!(nilai["nilai_akhir"], 90.0);
+    assert_eq!(nilai["label"], "Draf AI, periksa dulu");
+    assert!(nilai["deskripsi"].as_str().unwrap().contains("Matematika"));
+    assert_eq!(nilai["deskripsi_disetujui"], false);
+    let nilai_id = nilai["id"].as_str().unwrap().to_string();
+
+    let (status, _) = send(
+        &app,
+        Method::POST,
+        "/api/nilai",
+        Some(&siti),
+        Some(json!({
+            "student_id": "s1", "mapel": "Matematika",
+            "tugas": 70, "uts": 70, "uas": 70, "deskripsi": ""
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, body) = send(
+        &app,
+        Method::POST,
+        "/api/nilai",
+        Some(&siti),
+        Some(json!({
+            "student_id": "s1", "mapel": "TIK",
+            "tugas": 80, "uts": 80, "uas": 80, "deskripsi": ""
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(json(&body)["nilai_akhir"], 80.0);
+
+    // Hanya guru pengampu yang boleh menyetujui deskripsi.
+    let (status, _) = send(
+        &app,
+        Method::POST,
+        &format!("/api/nilai/{nilai_id}/setujui-deskripsi"),
+        Some(&siti),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, body) = send(
+        &app,
+        Method::POST,
+        &format!("/api/nilai/{nilai_id}/setujui-deskripsi"),
+        Some(&budi),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(json(&body)["deskripsi_disetujui"], true);
+
+    // Koreksi nilai wajib alasan.
+    let (status, _) = send(
+        &app,
+        Method::POST,
+        &format!("/api/nilai/{nilai_id}/koreksi"),
+        Some(&budi),
+        Some(json!({ "tugas": 80, "uts": 80, "uas": 80, "alasan": "" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, body) = send(
+        &app,
+        Method::POST,
+        &format!("/api/nilai/{nilai_id}/koreksi"),
+        Some(&budi),
+        Some(json!({ "tugas": 80, "uts": 80, "uas": 80, "alasan": "Salah input" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(json(&body)["nilai_akhir"], 80.0);
+
+    // Wali kelas boleh meminta koreksi mapel guru lain, bukan mapelnya sendiri.
+    let (status, body) = send(
+        &app,
+        Method::POST,
+        &format!("/api/nilai/{nilai_id}/minta-koreksi"),
+        Some(&siti),
+        Some(json!({ "alasan": "Mohon dicek ulang" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, _) = send(
+        &app,
+        Method::POST,
+        &format!("/api/nilai/{nilai_id}/minta-koreksi"),
+        Some(&budi),
+        Some(json!({ "alasan": "x" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (_, body) = send(&app, Method::GET, "/api/siswa/s1", Some(&siti), None).await;
+    let tik_id = json(&body)["nilai"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["mapel"] == "TIK")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (status, _) = send(
+        &app,
+        Method::POST,
+        &format!("/api/nilai/{tik_id}/minta-koreksi"),
+        Some(&siti),
+        Some(json!({ "alasan": "x" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // Rapor hanya wali kelas; setelah disahkan semua nilai terkunci.
+    let (status, _) = send(
+        &app,
+        Method::POST,
+        "/api/siswa/s1/rapor/sahkan",
+        Some(&budi),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, body) = send(
+        &app,
+        Method::POST,
+        "/api/siswa/s1/rapor/sahkan",
+        Some(&siti),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let rapor = json(&body);
+    assert_eq!(rapor["disahkan"], true);
+    assert_eq!(rapor["disahkan_oleh"], "Bu Siti, S.Kom.");
+    assert_eq!(rapor["nilai"].as_array().unwrap().len(), 2);
+    assert!(rapor["disahkan_pada"].as_str().unwrap().contains("08:"));
+
+    let (status, body) = send(
+        &app,
+        Method::POST,
+        "/api/nilai",
+        Some(&budi),
+        Some(json!({
+            "student_id": "s1", "mapel": "Matematika",
+            "tugas": 70, "uts": 70, "uas": 70, "deskripsi": ""
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(json(&body)["error"].as_str().unwrap().contains("terkunci"));
+
+    // Koreksi beralasan tetap boleh setelah rapor disahkan.
+    let (status, body) = send(
+        &app,
+        Method::POST,
+        &format!("/api/nilai/{nilai_id}/koreksi"),
+        Some(&budi),
+        Some(json!({ "tugas": 82, "uts": 82, "uas": 82, "alasan": "Perbaikan nilai" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(json(&body)["nilai_akhir"], 82.0);
+}
+
+#[tokio::test]
+async fn sesi_absensi_dan_koreksi_mengikuti_status_jam() {
+    let state = test_state();
+    let app = app_with(state.clone());
+    let siti = login(&app, "siti", "111111").await;
+    let sari = login(&app, "sari", "333333").await;
+
+    let (_, body) = send(&app, Method::GET, "/api/sesi/j1", Some(&siti), None).await;
+    let sesi = json(&body);
+    let siswa = sesi["siswa"].as_array().unwrap();
+    assert_eq!(siswa.len(), 8);
+    let absensi: Vec<Value> = siswa
+        .iter()
+        .map(|s| {
+            json!({
+                "student_id": s["student_id"],
+                "status": "Hadir",
+                "catatan": ""
+            })
+        })
+        .collect();
+
+    // Sesi berlangsung: isi absensi boleh.
+    let (status, body) = send(
+        &app,
+        Method::POST,
+        "/api/sesi/j1/absensi",
+        Some(&siti),
+        Some(json!({
+            "mode": "Mengajar",
+            "absensi": absensi,
+            "catatan": "Materi hari ini",
+            "materi_layanan": "",
+            "catatan_umum": ""
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let sesi = json(&body);
+    assert_eq!(sesi["mode"], "Mengajar");
+    assert_eq!(sesi["catatan"], "Materi hari ini");
+    assert!(sesi["siswa"].as_array().unwrap().iter().all(|s| s["status"] == "Hadir"));
+    assert_eq!(sesi["diisi_oleh"], "Bu Siti, S.Kom.");
+
+    // Sesi belum mulai: absensi ditolak.
+    let (status, body) = send(
+        &app,
+        Method::POST,
+        "/api/sesi/j2/absensi",
+        Some(&sari),
+        Some(json!({ "mode": "Bk", "absensi": [], "catatan": "", "materi_layanan": "", "catatan_umum": "" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(json(&body)["error"].as_str().unwrap().contains("belum berlangsung"));
+
+    // Majukan clock: j1 selesai, j2 berlangsung.
+    state.clock.set_jam("08:40").unwrap();
+    let (status, body) = send(
+        &app,
+        Method::POST,
+        "/api/sesi/j1/absensi",
+        Some(&siti),
+        Some(json!({ "mode": "Mengajar", "absensi": [], "catatan": "", "materi_layanan": "", "catatan_umum": "" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(json(&body)["error"].as_str().unwrap().contains("selesai"));
+
+    let (status, _) = send(
+        &app,
+        Method::POST,
+        "/api/sesi/j1/koreksi",
+        Some(&siti),
+        Some(json!({ "student_id": "s1", "status": "Izin", "alasan": "" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, body) = send(
+        &app,
+        Method::POST,
+        "/api/sesi/j1/koreksi",
+        Some(&siti),
+        Some(json!({ "student_id": "s1", "status": "Izin", "alasan": "Salah tap" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let sesi = json(&body);
+    let s1 = sesi["siswa"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["student_id"] == "s1")
+        .unwrap();
+    assert_eq!(s1["status"], "Izin");
+
+    // Sesi BK berlangsung: hanya mode Bk yang cocok dan tidak boleh koreksi sebelum selesai.
+    let (_, body) = send(&app, Method::GET, "/api/sesi/j2", Some(&sari), None).await;
+    let siswa_bk = json(&body)["siswa"].as_array().unwrap().clone();
+    let absensi_bk: Vec<Value> = siswa_bk
+        .iter()
+        .map(|s| json!({ "student_id": s["student_id"], "status": "Hadir", "catatan": "" }))
+        .collect();
+    let (status, _) = send(
+        &app,
+        Method::POST,
+        "/api/sesi/j2/absensi",
+        Some(&sari),
+        Some(json!({
+            "mode": "Mengajar",
+            "absensi": absensi_bk,
+            "catatan": "", "materi_layanan": "", "catatan_umum": ""
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, body) = send(
+        &app,
+        Method::POST,
+        "/api/sesi/j2/absensi",
+        Some(&sari),
+        Some(json!({
+            "mode": "Bk",
+            "absensi": absensi_bk,
+            "catatan": "Layanan klasikal",
+            "materi_layanan": "Topik belajar efektif",
+            "catatan_umum": "Kelas kondusif"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let sesi_bk = json(&body);
+    assert_eq!(sesi_bk["mode"], "Bk");
+    assert_eq!(sesi_bk["materi_layanan"], "Topik belajar efektif");
+    assert_eq!(sesi_bk["catatan_umum"], "Kelas kondusif");
+
+    let (status, body) = send(
+        &app,
+        Method::POST,
+        "/api/sesi/j2/koreksi",
+        Some(&sari),
+        Some(json!({ "student_id": "s1", "status": "Sakit", "alasan": "Koreksi" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(json(&body)["error"].as_str().unwrap().contains("selesai"));
+}
+
+#[tokio::test]
+async fn route_lama_hilang_dan_semua_error_json() {
+    let app = app_with(test_state());
+    let siti = login(&app, "siti", "111111").await;
+
+    for (method, uri) in [
+        (Method::POST, "/api/kejadian"),
+        (Method::GET, "/api/kasus"),
+        (Method::GET, "/api/kasus/ks1"),
+        (Method::POST, "/api/kasus/ks1/selesai"),
+        (Method::POST, "/api/tindak-lanjut/t1/selesai"),
+        (Method::POST, "/api/ai/ringkasan"),
+        (Method::POST, "/api/ai/pesan-orang-tua"),
+        (Method::GET, "/api/endpoint-tidak-ada"),
+    ] {
+        let (status, body) = send(&app, method.clone(), uri, Some(&siti), Some(json!({}))).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{method} {uri}: {body}");
+        let v = json(&body);
+        assert!(v["error"].as_str().is_some(), "error JSON {method} {uri}: {body}");
+    }
+
+    let (status, body) = send(&app, Method::GET, "/api/bootstrap", None, None).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert!(json(&body)["error"].is_string());
+    let (status, body) = send(&app, Method::GET, "/api/bootstrap", Some("token-palsu"), None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert!(json(&body)["error"].is_string());
+    let (status, body) = send(&app, Method::GET, "/api/ruang-bk", None, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert!(json(&body)["error"].is_string());
+
+    let (status, body) = send_raw_json(&app, Method::POST, "/api/login", None, "{bukan json").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(json(&body)["error"].is_string());
+
+    let (status, body) = send(&app, Method::GET, "/api/login", None, None).await;
+    assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
+    assert!(json(&body)["error"].is_string());
+}
+
+#[test]
+fn database_lama_dengan_versi_berbeda_direset_dan_diseed() {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let path = std::env::temp_dir().join(format!(
+        "orbita_reset_test_{}_{}.db",
+        std::process::id(),
+        nanos
+    ));
+    let path_s = path.to_string_lossy().to_string();
+    {
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE users (username TEXT PRIMARY KEY);
+             INSERT INTO users (username) VALUES ('guru');
+             CREATE TABLE kasus (id TEXT PRIMARY KEY, isi TEXT);
+             INSERT INTO kasus (id, isi) VALUES ('ks1', 'data lama');
+             PRAGMA user_version = 0;",
+        )
+        .unwrap();
+    }
+    let conn = open_database(&path_s).unwrap();
+    let version: i64 = conn
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, db::SCHEMA_VERSION);
+    let users: i64 = conn
+        .query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(users, 3);
+    let students: i64 = conn
+        .query_row("SELECT COUNT(*) FROM students", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(students, 8);
+    let old_table: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='kasus'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(old_table, 0);
+    let has_old_user: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM users WHERE username = 'guru'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(has_old_user, 0);
+    drop(conn);
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_file(format!("{path_s}-wal"));
+    let _ = std::fs::remove_file(format!("{path_s}-shm"));
 }

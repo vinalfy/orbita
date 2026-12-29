@@ -1,4 +1,4 @@
-//! Top app bar: tombol kembali opsional + judul halaman + aksi (mis. avatar profil).
+//! Top app bar: tombol kembali opsional, judul, subjudul opsional, dan aksi.
 
 use dioxus::prelude::*;
 
@@ -7,7 +7,8 @@ use crate::components::icons::Icon;
 #[component]
 pub fn AppBar(
     title: String,
-    on_back: Option<EventHandler<MouseEvent>>,
+    #[props(default)] subtitle: Option<String>,
+    #[props(default)] on_back: Option<EventHandler<MouseEvent>>,
     children: Element,
 ) -> Element {
     let back_btn = on_back.map(|on_back| {
@@ -25,7 +26,14 @@ pub fn AppBar(
     rsx! {
         header { class: "app-bar",
             {back_btn}
-            h1 { class: "app-bar-title", "{title}" }
+            div { class: "app-bar-heading",
+                h1 { class: "app-bar-title", "{title}" }
+                if let Some(sub) = subtitle {
+                    if !sub.trim().is_empty() {
+                        span { class: "app-bar-sub", "{sub}" }
+                    }
+                }
+            }
             div { class: "app-bar-actions", {children} }
         }
     }

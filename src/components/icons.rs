@@ -92,6 +92,41 @@ pub fn Icon(name: &'static str, size: u32) -> Element {
         "moon" => rsx! {
             path { d: "M20 14.5A8.5 8.5 0 1 1 9.5 4a6.8 6.8 0 0 0 10.5 10.5Z" }
         },
+        "home" => rsx! {
+            path { d: "M3.5 11 12 4l8.5 7" }
+            path { d: "M5.5 9.5V20h13V9.5" }
+            path { d: "M10 20v-5.5h4V20" }
+        },
+        "clipboard" => rsx! {
+            rect { x: "5", y: "4.5", width: "14", height: "16", rx: "2" }
+            path { d: "M9 4.5V3h6v1.5" }
+            line { x1: "8.5", y1: "10", x2: "15.5", y2: "10" }
+            line { x1: "8.5", y1: "13.5", x2: "15.5", y2: "13.5" }
+            line { x1: "8.5", y1: "17", x2: "13", y2: "17" }
+        },
+        "lock" => rsx! {
+            rect { x: "5", y: "10.5", width: "14", height: "10", rx: "2" }
+            path { d: "M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5" }
+            line { x1: "12", y1: "14.5", x2: "12", y2: "17" }
+        },
+        "book" => rsx! {
+            path { d: "M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15H6.5A2.5 2.5 0 0 0 4 20.5V5.5Z" }
+            line { x1: "4", y1: "18", x2: "20", y2: "18" }
+        },
+        "send" => rsx! {
+            path { d: "M4 4.5 20 12 4 19.5l2.5-7.5L4 4.5Z" }
+            line { x1: "6.5", y1: "12", x2: "20", y2: "12" }
+        },
+        "edit" => rsx! {
+            path { d: "M4.5 19.5h4L19 9l-4-4L4.5 15.5v4Z" }
+            line { x1: "13", y1: "7", x2: "17", y2: "11" }
+        },
+        "chart" => rsx! {
+            line { x1: "4", y1: "20", x2: "20", y2: "20" }
+            rect { x: "6", y: "12", width: "3", height: "8" }
+            rect { x: "10.5", y: "8", width: "3", height: "12" }
+            rect { x: "15", y: "4.5", width: "3", height: "15.5" }
+        },
         _ => rsx! {},
     };
 

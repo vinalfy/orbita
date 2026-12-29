@@ -1,4 +1,4 @@
-//! State aplikasi: sesi login, peran, tema, layar, back-stack, overlay, dan data dari server.
+//! State aplikasi Orbita: sesi login, peran, layar, back-stack, overlay, dan data dari server.
 //! Navigasi tanpa router: `enum Screen` + back-stack + flag overlay.
 
 use std::time::{Duration, Instant};
@@ -6,84 +6,74 @@ use std::time::{Duration, Instant};
 use dioxus::prelude::*;
 
 use crate::api::{self, BootstrapRes, LoginRes};
-use crate::model::AppData;
+use crate::model::{AppData, Jadwal, ModeSesi};
+
+pub use crate::model::Peran;
 
 /// Batas waktu tekan-Back dua kali di layar paling awal.
 const ROOT_BACK_WINDOW: Duration = Duration::from_millis(2000);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Role {
-    GuruMapel,
-    WaliKelas,
-    Bk,
-}
-
-impl Role {
-    pub fn label(self) -> &'static str {
-        match self {
-            Role::GuruMapel => "Guru Mapel",
-            Role::WaliKelas => "Wali Kelas",
-            Role::Bk => "BK",
-        }
-    }
-
-    /// Peran ditentukan server saat login; aplikasi tidak pernah memilih peran sendiri.
-    pub fn parse(s: &str) -> Option<Role> {
-        match s {
-            "GuruMapel" => Some(Role::GuruMapel),
-            "WaliKelas" => Some(Role::WaliKelas),
-            "Bk" => Some(Role::Bk),
-            _ => None,
-        }
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Theme {
-    Light,
-    Dark,
-}
-
-impl Theme {
-    pub fn toggled(self) -> Theme {
-        match self {
-            Theme::Light => Theme::Dark,
-            Theme::Dark => Theme::Light,
-        }
-    }
-
-    pub fn attr(self) -> &'static str {
-        match self {
-            Theme::Light => "light",
-            Theme::Dark => "dark",
-        }
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Screen {
-    HariIni,
+    Beranda,
+    Jadwal,
+    SesiKelas,
     Siswa,
     SiswaDetail,
-    KelasSaya,
-    Kasus,
-    KasusDetail,
+    KelasWali,
+    RuangBk,
+    SaranOrbit,
+    GantiPin,
 }
 
 impl Screen {
     pub fn title(self) -> &'static str {
         match self {
-            Screen::HariIni => "Hari Ini",
+            Screen::Beranda => "Beranda",
+            Screen::Jadwal => "Jadwal",
+            Screen::SesiKelas => "Sesi Kelas",
             Screen::Siswa => "Siswa",
             Screen::SiswaDetail => "Detail Siswa",
-            Screen::KelasSaya => "Kelas Saya",
-            Screen::Kasus => "Kasus",
-            Screen::KasusDetail => "Detail Kasus",
+            Screen::KelasWali => "Kelas Wali",
+            Screen::RuangBk => "Ruang BK",
+            Screen::SaranOrbit => "Saran Orbit",
+            Screen::GantiPin => "Ganti PIN",
         }
     }
 
+    pub fn is_tab(self) -> bool {
+        matches!(
+            self,
+            Screen::Beranda | Screen::Jadwal | Screen::KelasWali | Screen::RuangBk
+        )
+    }
+
     pub fn is_detail(self) -> bool {
-        matches!(self, Screen::SiswaDetail | Screen::KasusDetail)
+        matches!(
+            self,
+            Screen::SesiKelas | Screen::Siswa | Screen::SiswaDetail | Screen::SaranOrbit
+        )
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TabProfil {
+    Ringkasan,
+    Absensi,
+    Nilai,
+    Rapor,
+    Catatan,
+}
+
+impl TabProfil {
+    pub fn label(self) -> &'static str {
+        match self {
+            TabProfil::Ringkasan => "Ringkasan",
+            TabProfil::Absensi => "Absensi",
+            TabProfil::Nilai => "Nilai",
+            TabProfil::Rapor => "Rapor",
+            TabProfil::Catatan => "Catatan",
+        }
     }
 }
 
@@ -91,77 +81,75 @@ impl Screen {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum BackOutcome {
     ClosedOverlay,
-    /// Sheet berisi isian: Back membuka konfirmasi buang, bukan menutup sheet.
-    AskDiscard,
     Popped,
     AtRoot,
     Exit,
 }
 
-/// Hanya BK yang boleh membaca isi catatan konseling.
-pub fn can_read_konseling(role: Role) -> bool {
-    matches!(role, Role::Bk)
+/// Catatan konseling hanya boleh dibaca BK, saat mode BK, dan di layar Ruang BK.
+pub fn can_read_konseling(roles: &[Peran], mode: ModeSesi, screen: Screen) -> bool {
+    roles.contains(&Peran::Bk) && mode == ModeSesi::Bk && screen == Screen::RuangBk
 }
 
-/// Item bottom nav per peran: (layar, label).
-pub fn menu_for(role: Role) -> Vec<(Screen, &'static str)> {
-    match role {
-        Role::GuruMapel => vec![(Screen::HariIni, "Hari Ini"), (Screen::Siswa, "Siswa")],
-        Role::WaliKelas => vec![
-            (Screen::HariIni, "Hari Ini"),
-            (Screen::KelasSaya, "Kelas Saya"),
-            (Screen::Siswa, "Siswa"),
-        ],
-        Role::Bk => vec![
-            (Screen::HariIni, "Hari Ini"),
-            (Screen::Kasus, "Kasus"),
-            (Screen::Siswa, "Siswa"),
-        ],
+pub fn can_access_screen(roles: &[Peran], screen: Screen) -> bool {
+    match screen {
+        Screen::KelasWali => roles.contains(&Peran::WaliKelas),
+        Screen::RuangBk => roles.contains(&Peran::Bk),
+        _ => true,
     }
+}
+
+/// Item bottom nav mengikuti semua peran akun.
+pub fn menu_for(roles: &[Peran]) -> Vec<(Screen, &'static str)> {
+    let mut out = vec![
+        (Screen::Beranda, "Beranda"),
+        (Screen::Jadwal, "Jadwal"),
+    ];
+    if roles.contains(&Peran::WaliKelas) {
+        out.push((Screen::KelasWali, "Kelas Wali"));
+    }
+    if roles.contains(&Peran::Bk) {
+        out.push((Screen::RuangBk, "Ruang BK"));
+    }
+    out
 }
 
 pub fn nav_icon(screen: Screen) -> &'static str {
     match screen {
-        Screen::HariIni => "calendar",
-        Screen::KelasSaya => "users",
-        Screen::Kasus => "shield",
-        Screen::Siswa => "user",
-        _ => "calendar",
+        Screen::Beranda => "home",
+        Screen::Jadwal => "calendar",
+        Screen::KelasWali => "users",
+        Screen::RuangBk => "shield",
+        Screen::Siswa | Screen::SiswaDetail => "user",
+        Screen::SesiKelas => "clipboard",
+        Screen::SaranOrbit => "chat",
+        Screen::GantiPin => "lock",
     }
 }
 
 #[derive(Clone, Copy)]
 pub struct AppState {
-    /// `None` = belum login (layar masuk).
-    pub role: Signal<Option<Role>>,
-    /// Token sesi dari server; dipakai di header Authorization.
+    /// Peran akun dari server. Bisa lebih dari satu.
+    pub roles: Signal<Vec<Peran>>,
+    pub must_change_pin: Signal<bool>,
     pub token: Signal<String>,
-    /// Nama akun yang login (mis. "Guru Contoh").
     pub nama: Signal<String>,
-    /// Username akun yang login.
+    pub gelar: Signal<String>,
     pub username: Signal<String>,
-    /// Alamat server yang dipakai sesi ini (bisa diubah di layar masuk).
     pub base_url: Signal<String>,
-    pub theme: Signal<Theme>,
     pub screen: Signal<Screen>,
-    /// Riwayat layar untuk tombol Back. Layar paling atas ada di indeks terakhir.
     pub back: Signal<Vec<Screen>>,
-    pub sheet_open: Signal<bool>,
-    /// Siswa yang sudah terpilih saat sheet "Catat kejadian" dibuka dari Detail Siswa.
-    pub sheet_preset_student: Signal<Option<String>>,
-    /// Sheet "Catat kejadian" berisi isian yang belum disimpan.
-    pub sheet_dirty: Signal<bool>,
-    /// Dialog konfirmasi "Buang catatan?" sedang tampil di atas sheet.
-    pub sheet_discard_open: Signal<bool>,
-    /// Sheet pratinjau pesan orang tua untuk siswa terpilih sedang tampil.
-    pub pesan_open: Signal<bool>,
     pub profile_open: Signal<bool>,
     pub selected_student: Signal<Option<String>>,
-    pub selected_kasus: Signal<Option<String>>,
+    pub selected_jadwal: Signal<Option<Jadwal>>,
+    pub tab_profil_aktif: Signal<TabProfil>,
+    pub draft_absensi: Signal<Vec<crate::model::AbsensiSiswa>>,
+    pub sesi_aktif: Signal<Option<crate::model::SesiKelas>>,
+    pub saran_terpilih: Signal<Option<String>>,
+    pub mode: Signal<ModeSesi>,
+    pub filter_kelas: Signal<Option<String>>,
     pub data: Signal<AppData>,
-    /// Petunjuk singkat setelah aksi berhasil (mis. kejadian tersimpan).
     pub toast: Signal<Option<String>>,
-    /// Petunjuk "Tekan sekali lagi untuk keluar" sedang tampil.
     pub exit_hint: Signal<bool>,
     last_root_back: Signal<Option<Instant>>,
 }
@@ -169,22 +157,24 @@ pub struct AppState {
 impl AppState {
     pub fn new() -> Self {
         Self {
-            role: Signal::new(None),
+            roles: Signal::new(Vec::new()),
+            must_change_pin: Signal::new(false),
             token: Signal::new(String::new()),
             nama: Signal::new(String::new()),
+            gelar: Signal::new(String::new()),
             username: Signal::new(String::new()),
             base_url: Signal::new(api::default_server_url().to_string()),
-            theme: Signal::new(Theme::Light),
-            screen: Signal::new(Screen::HariIni),
+            screen: Signal::new(Screen::Beranda),
             back: Signal::new(Vec::new()),
-            sheet_open: Signal::new(false),
-            sheet_preset_student: Signal::new(None),
-            sheet_dirty: Signal::new(false),
-            sheet_discard_open: Signal::new(false),
-            pesan_open: Signal::new(false),
             profile_open: Signal::new(false),
             selected_student: Signal::new(None),
-            selected_kasus: Signal::new(None),
+            selected_jadwal: Signal::new(None),
+            tab_profil_aktif: Signal::new(TabProfil::Ringkasan),
+            draft_absensi: Signal::new(Vec::new()),
+            sesi_aktif: Signal::new(None),
+            saran_terpilih: Signal::new(None),
+            mode: Signal::new(ModeSesi::Mengajar),
+            filter_kelas: Signal::new(None),
             data: Signal::new(AppData::default()),
             toast: Signal::new(None),
             exit_hint: Signal::new(false),
@@ -192,29 +182,84 @@ impl AppState {
         }
     }
 
-    /// Simpan sesi hasil login server dan data awal yang sudah difilter per peran.
+    pub fn nama_lengkap(&self) -> String {
+        crate::model::format_nama_gelar(&self.nama.read(), &self.gelar.read())
+    }
+
     pub fn login_success(
         &mut self,
         base: String,
         username: String,
         res: LoginRes,
-        role: Role,
         boot: BootstrapRes,
-    ) {
+    ) -> Result<(), String> {
+        let roles = match boot.peran_list() {
+            Some(Ok(r)) => r,
+            Some(Err(e)) => return Err(e),
+            None => res.peran_list()?,
+        };
+        let must_change = res.must_change_pin || boot.must_change_pin;
+        let nama = if !boot.nama.trim().is_empty() {
+            boot.nama.clone()
+        } else if let Some(g) = &boot.data.guru {
+            if !g.nama.trim().is_empty() {
+                g.nama.clone()
+            } else {
+                res.nama.clone()
+            }
+        } else {
+            res.nama.clone()
+        };
+        let gelar = if !boot.gelar.trim().is_empty() {
+            boot.gelar.clone()
+        } else if let Some(g) = &boot.data.guru {
+            if !g.gelar.trim().is_empty() {
+                g.gelar.clone()
+            } else {
+                res.gelar.clone()
+            }
+        } else {
+            res.gelar.clone()
+        };
+
+        let username = if username.trim().is_empty() {
+            res.username
+        } else {
+            username
+        };
         *self.token.write() = res.token;
-        *self.nama.write() = boot.nama;
+        *self.nama.write() = nama;
+        *self.gelar.write() = gelar;
         *self.username.write() = username;
         *self.base_url.write() = base;
-        *self.role.write() = Some(role);
+        *self.roles.write() = roles;
+        *self.must_change_pin.write() = must_change;
         *self.data.write() = boot.data;
-        *self.screen.write() = Screen::HariIni;
+        *self.screen.write() = if must_change {
+            Screen::GantiPin
+        } else {
+            Screen::Beranda
+        };
         self.back.write().clear();
-        *self.selected_student.write() = None;
-        *self.selected_kasus.write() = None;
-        self.close_sheet();
-        *self.pesan_open.write() = false;
         *self.profile_open.write() = false;
+        *self.selected_student.write() = None;
+        *self.selected_jadwal.write() = None;
+        *self.tab_profil_aktif.write() = TabProfil::Ringkasan;
+        *self.draft_absensi.write() = Vec::new();
+        *self.sesi_aktif.write() = None;
+        *self.saran_terpilih.write() = None;
+        *self.filter_kelas.write() = None;
+        *self.mode.write() = ModeSesi::Mengajar;
         *self.toast.write() = None;
+        self.reset_exit_hint();
+        Ok(())
+    }
+
+    pub fn pin_changed(&mut self) {
+        *self.must_change_pin.write() = false;
+        self.back.write().clear();
+        *self.screen.write() = Screen::Beranda;
+        *self.mode.write() = ModeSesi::Mengajar;
         self.reset_exit_hint();
     }
 
@@ -229,16 +274,22 @@ impl AppState {
         }
         *self.token.write() = String::new();
         *self.nama.write() = String::new();
+        *self.gelar.write() = String::new();
         *self.username.write() = String::new();
-        *self.role.write() = None;
+        *self.roles.write() = Vec::new();
+        *self.must_change_pin.write() = false;
         *self.data.write() = AppData::default();
-        *self.screen.write() = Screen::HariIni;
+        *self.screen.write() = Screen::Beranda;
+        *self.mode.write() = ModeSesi::Mengajar;
         self.back.write().clear();
-        *self.selected_student.write() = None;
-        *self.selected_kasus.write() = None;
-        self.close_sheet();
-        *self.pesan_open.write() = false;
         *self.profile_open.write() = false;
+        *self.selected_student.write() = None;
+        *self.selected_jadwal.write() = None;
+        *self.tab_profil_aktif.write() = TabProfil::Ringkasan;
+        *self.draft_absensi.write() = Vec::new();
+        *self.sesi_aktif.write() = None;
+        *self.saran_terpilih.write() = None;
+        *self.filter_kelas.write() = None;
         *self.toast.write() = None;
         self.reset_exit_hint();
     }
@@ -248,43 +299,78 @@ impl AppState {
         *self.last_root_back.write() = None;
     }
 
-    /// Buka layar baru (mis. dari kartu/baris) dan simpan layar sekarang ke back-stack.
+    /// Buka layar baru dan simpan layar sekarang ke back-stack.
     pub fn navigate(&mut self, target: Screen) {
+        if *self.must_change_pin.read() && target != Screen::GantiPin {
+            return;
+        }
+        let roles = self.roles.read().clone();
+        if !can_access_screen(&roles, target) {
+            return;
+        }
         self.reset_exit_hint();
         let current = *self.screen.read();
         if current == target {
             return;
         }
-        self.close_sheet();
-        *self.pesan_open.write() = false;
         *self.profile_open.write() = false;
+        match target {
+            Screen::RuangBk => *self.mode.write() = ModeSesi::Bk,
+            Screen::SesiKelas | Screen::SiswaDetail => {}
+            _ => *self.mode.write() = ModeSesi::Mengajar,
+        }
         self.back.write().push(current);
         *self.screen.write() = target;
     }
 
-    /// Pilih siswa lalu buka layar Detail Siswa (dipakai daftar "perlu perhatian" & daftar siswa).
+    pub fn open_sesi(&mut self, jadwal: Jadwal) {
+        if *self.must_change_pin.read() {
+            return;
+        }
+        *self.mode.write() = jadwal.mode;
+        *self.selected_jadwal.write() = Some(jadwal);
+        *self.sesi_aktif.write() = None;
+        *self.draft_absensi.write() = Vec::new();
+        self.navigate(Screen::SesiKelas);
+    }
+
     pub fn open_student(&mut self, id: String) {
         *self.selected_student.write() = Some(id);
+        *self.tab_profil_aktif.write() = TabProfil::Ringkasan;
         self.navigate(Screen::SiswaDetail);
     }
 
-    /// Pilih kasus lalu buka layar Detail Kasus (khusus BK).
-    pub fn open_kasus(&mut self, id: String) {
-        *self.selected_kasus.write() = Some(id);
-        self.navigate(Screen::KasusDetail);
+    pub fn open_siswa_list(&mut self, kelas: Option<String>) {
+        *self.filter_kelas.write() = kelas;
+        self.navigate(Screen::Siswa);
     }
 
-    /// Pindah tab bottom nav: kalau target ada di back-stack, potong sampai sana;
-    /// kalau tidak, dorong layar sekarang supaya Back tetap bisa kembali.
+    pub fn open_saran(&mut self, id: String) {
+        *self.saran_terpilih.write() = Some(id);
+        self.navigate(Screen::SaranOrbit);
+    }
+
+    /// Pindah tab bottom nav: kalau target ada di back-stack, potong sampai sana.
     pub fn jump_tab(&mut self, target: Screen) {
+        if *self.must_change_pin.read() {
+            return;
+        }
+        let roles = self.roles.read().clone();
+        if !target.is_tab() || !can_access_screen(&roles, target) {
+            return;
+        }
         self.reset_exit_hint();
         let current = *self.screen.read();
         if current == target {
+            *self.profile_open.write() = false;
             return;
         }
-        self.close_sheet();
-        *self.pesan_open.write() = false;
         *self.profile_open.write() = false;
+        *self.mode.write() = if target == Screen::RuangBk {
+            ModeSesi::Bk
+        } else {
+            ModeSesi::Mengajar
+        };
         {
             let mut back = self.back.write();
             if let Some(pos) = back.iter().rposition(|s| *s == target) {
@@ -296,37 +382,50 @@ impl AppState {
         *self.screen.write() = target;
     }
 
-    /// Logika tombol Back: overlay dulu, lalu pop back-stack, lalu double-back untuk keluar.
+    /// Logika tombol Back: overlay, lalu pop back-stack, lalu double-back untuk keluar.
     pub fn go_back(&mut self) -> BackOutcome {
         if *self.profile_open.read() {
             *self.profile_open.write() = false;
             return BackOutcome::ClosedOverlay;
         }
-        if *self.sheet_discard_open.read() {
-            *self.sheet_discard_open.write() = false;
-            return BackOutcome::ClosedOverlay;
-        }
-        if *self.sheet_open.read() {
-            if *self.sheet_dirty.read() {
-                *self.sheet_discard_open.write() = true;
-                return BackOutcome::AskDiscard;
-            }
-            self.close_sheet();
-            return BackOutcome::ClosedOverlay;
-        }
-        if *self.pesan_open.read() {
-            *self.pesan_open.write() = false;
-            return BackOutcome::ClosedOverlay;
+        // Wajib ganti PIN: jangan pernah pop ke layar lain.
+        if *self.must_change_pin.read() && *self.screen.read() == Screen::GantiPin {
+            self.back.write().clear();
         }
 
-        let prev = self.back.write().pop();
-        if let Some(prev) = prev {
+        let roles = self.roles.read().clone();
+        let mut popped: Option<Screen> = None;
+        {
+            let mut back = self.back.write();
+            while let Some(prev) = back.pop() {
+                if prev != Screen::GantiPin && can_access_screen(&roles, prev) {
+                    popped = Some(prev);
+                    break;
+                }
+            }
+        }
+        if let Some(prev) = popped {
+            let current = *self.screen.read();
             if prev != Screen::SiswaDetail {
                 *self.selected_student.write() = None;
             }
-            if prev != Screen::KasusDetail {
-                *self.selected_kasus.write() = None;
+            if prev != Screen::SaranOrbit {
+                *self.saran_terpilih.write() = None;
             }
+            if prev != Screen::Siswa {
+                *self.filter_kelas.write() = None;
+            }
+            if prev != Screen::SesiKelas {
+                *self.sesi_aktif.write() = None;
+                *self.draft_absensi.write() = Vec::new();
+            }
+            *self.mode.write() = if prev == Screen::RuangBk {
+                ModeSesi::Bk
+            } else if current == Screen::SesiKelas || current == Screen::SiswaDetail {
+                *self.mode.read()
+            } else {
+                ModeSesi::Mengajar
+            };
             *self.screen.write() = prev;
             return BackOutcome::Popped;
         }
@@ -366,74 +465,19 @@ impl AppState {
         }
     }
 
-    pub fn toggle_theme(&mut self) {
-        let next = self.theme.read().toggled();
-        *self.theme.write() = next;
-    }
-
-    pub fn set_theme(&mut self, theme: Theme) {
-        *self.theme.write() = theme;
-    }
-
-    /// Buka sheet "Catat kejadian" dari FAB (siswa belum dipilih).
-    pub fn open_sheet(&mut self) {
-        self.open_sheet_with(None);
-    }
-
-    /// Buka sheet "Catat kejadian" dengan siswa yang sudah terpilih (dari Detail Siswa).
-    pub fn open_sheet_for(&mut self, student_id: String) {
-        self.open_sheet_with(Some(student_id));
-    }
-
-    fn open_sheet_with(&mut self, preset: Option<String>) {
-        *self.profile_open.write() = false;
-        *self.pesan_open.write() = false;
-        *self.sheet_preset_student.write() = preset;
-        *self.sheet_dirty.write() = false;
-        *self.sheet_discard_open.write() = false;
-        *self.sheet_open.write() = true;
-        self.reset_exit_hint();
-    }
-
-    /// Tutup yang diminta pengguna (tombol X, backdrop, Batal): minta konfirmasi bila ada isian.
-    pub fn request_close_sheet(&mut self) {
-        if !*self.sheet_open.read() {
+    pub fn open_profile(&mut self) {
+        if *self.must_change_pin.read() {
             return;
         }
-        if *self.sheet_dirty.read() {
-            *self.sheet_discard_open.write() = true;
-        } else {
-            self.close_sheet();
-        }
-    }
-
-    pub fn open_profile(&mut self) {
-        self.close_sheet();
-        *self.pesan_open.write() = false;
         *self.profile_open.write() = true;
         self.reset_exit_hint();
     }
 
-    /// Buka pratinjau pesan orang tua untuk siswa terpilih (tidak membuka aplikasi lain).
-    pub fn open_pesan(&mut self) {
-        self.close_sheet();
+    pub fn close_profile(&mut self) {
         *self.profile_open.write() = false;
-        *self.pesan_open.write() = true;
-        self.reset_exit_hint();
     }
 
-    pub fn close_pesan(&mut self) {
-        *self.pesan_open.write() = false;
-    }
-
-    pub fn close_sheet(&mut self) {
-        *self.sheet_open.write() = false;
-        *self.sheet_preset_student.write() = None;
-        *self.sheet_dirty.write() = false;
-        *self.sheet_discard_open.write() = false;
-    }
-
-    /// Tampilkan pesan singkat (mis. "Kejadian tersimpan") lalu hilang sendiri.
+    /// Tampilkan pesan singkat lalu hilang sendiri.
     pub fn show_toast(&mut self, message: String) {
         *self.toast.write() = Some(message.clone());
         let mut toast = self.toast;
@@ -443,10 +487,6 @@ impl AppState {
                 *toast.write() = None;
             }
         });
-    }
-
-    pub fn close_profile(&mut self) {
-        *self.profile_open.write() = false;
     }
 }
 
@@ -461,12 +501,9 @@ fn request_exit() {
     std::process::exit(0);
 }
 
-/// Tunggu `ms` milidetik. Timer lewat `setTimeout` di webview, karena penggerak
-/// waktu tokio tidak selalu aktif di runtime Android.
 async fn sleep_ms(ms: u64) {
     let mut eval = document::eval(&format!(
         "setTimeout(() => dioxus.send('ok'), {ms});"
     ));
     let _ = eval.recv::<String>().await;
 }
-

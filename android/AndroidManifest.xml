@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  Manifest khusus STARLORD (dipakai lewat [application] android_manifest di Dioxus.toml).
+  Manifest khusus Orbita (dipakai lewat [application] android_manifest di Dioxus.toml).
   Hanya INTERNET yang diminta, dan cleartext HTTP hanya untuk build debug/pratinjau
   (server lokal di laptop: 10.0.2.2 di emulator atau IP Wi-Fi). Build rilis wajib
   menghapus android:usesCleartextTraffic dan memakai HTTPS.
