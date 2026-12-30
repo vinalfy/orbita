@@ -76,6 +76,176 @@ Contoh env tanpa nilai rahasia ada di `server/.env.example`.
    HTTPS; `http://` hanya diizinkan untuk `127.0.0.1`, `localhost`, dan `10.0.2.2`
    (pengembangan lokal).
 
+## Deploy per platform (langkah persis)
+
+Konfigurasi siap pakai di root repo:
+
+| Platform | File konfigurasi | Catatan |
+|----------|------------------|---------|
+| Render | `render.yaml` (Blueprint) | Disk 1 GB di `/data`, plan minimal Starter |
+| Railway | `railway.json` | Builder Dockerfile, 1 replica; volume ditambah di dashboard |
+| Fly.io | `fly.toml` | 1 machine, volume `orbita_data` di `/data`, region `sin` |
+| VPS | `Dockerfile` + `docker-compose.yml` | Reverse proxy Caddy/Nginx |
+
+Rahasia tidak pernah ditulis di file-file tersebut: diisi dari dashboard secrets,
+`fly secrets`, atau `.env` host yang tidak di-commit.
+
+### 0. Push ke GitHub (sekali saja)
+
+Repo lokal belum punya remote. Buat repo **kosong** (private, tanpa README) di GitHub,
+lalu dari root repo:
+
+```powershell
+git remote add origin https://github.com/<akun>/<nama-repo>.git
+# Opsi A: deploy langsung dari branch fitur
+git push -u origin feat/orbit-agent-hosting
+# Opsi B (disarankan): masukkan semua commit ke master lalu push master
+git checkout master
+git merge --ff-only feat/orbit-agent-hosting
+git push -u origin master
+git checkout feat/orbit-agent-hosting
+```
+
+Pada dashboard platform, pilih branch yang berisi `render.yaml`/`railway.json`/
+`fly.toml` (semua ada di `feat/orbit-agent-hosting` dan ikut ke `master` pada Opsi B).
+Bila platform memakai default branch repo, jalankan Opsi B atau ubah default branch
+di GitHub (Settings -> General -> Default branch).
+
+### 1. Render (Blueprint)
+
+1. Login ke dashboard Render -> **New** -> **Blueprint**.
+2. Pilih repo GitHub tadi; Render membaca `render.yaml` di root.
+3. Isi secret yang diminta (`sync: false`): `VIKEY_API_KEY`, `VIKEY_MODEL`,
+   `ORBITA_ADMIN_TOKEN`. Jangan mencetak/menempel nilainya ke chat atau commit.
+4. Pastikan disk `orbita-data` terpasang di `/data` dan plan minimal **Starter**
+   (disk persisten tidak tersedia di free plan).
+5. Klik **Apply**. Render menyuntikkan env `PORT`; server otomatis bind ke
+   `0.0.0.0:$PORT`.
+6. Tunggu healthcheck `GET /api/health` membalas
+   `{"ok":true,"app":"orbita-server"}`. URL publik: `https://<nama-service>.onrender.com`.
+
+Alternatif tanpa Blueprint: **New** -> **Web Service** -> pilih repo -> Runtime
+**Docker**, Dockerfile `./Dockerfile`, Health Check Path `/api/health`, Disk mount
+`/data` ukuran 1 GB, lalu tambahkan env di atas (secret di dashboard).
+
+Penting: hanya satu instance; jangan menambah instance/replica. Restart membuat semua
+sesi logout (data di disk tetap).
+
+### 2. Railway
+
+1. Dashboard Railway -> **New Project** -> **Deploy from GitHub repo** -> pilih repo
+   dan branch.
+2. Railway membaca `railway.json` (builder DOCKERFILE, healthcheck `/api/health`,
+   1 replica).
+3. Tambah Volume: service -> **Settings** -> **Volumes** -> **Add Volume**, mount
+   path `/data`.
+4. Buka service -> **Variables**, isi:
+   - `ORBITA_DB=/data/orbita.db`
+   - `PORT=8787`
+   - `VIKEY_API_KEY`, `VIKEY_MODEL`, `ORBITA_ADMIN_TOKEN` (secret, isi di dashboard)
+   - opsional `VIKEY_BASE_URL=https://api.vikey.ai/v1`,
+     `ORBITA_DEMO_OFFSET_SECS=0`
+5. **Settings** -> **Networking** -> **Generate Domain**; pastikan target port `8787`.
+6. Deploy, lalu cek `https://<domain>.up.railway.app/api/health`.
+7. Jangan menaikkan replica di atas 1; volume Railway hanya terpasang di satu service
+   dan satu region.
+
+CLI opsional: `npm i -g @railway/cli`, `railway login`, `railway link`, lalu
+`railway variables --set "ORBITA_DB=/data/orbita.db" --set "PORT=8787"`. Untuk secret,
+lebih aman lewat dashboard atau prompt aman agar tidak tersimpan di riwayat shell.
+
+### 3. Fly.io
+
+1. Install flyctl dan login:
+   ```powershell
+   iwr https://fly.io/install.ps1 -useb | iex
+   fly auth login
+   ```
+2. Edit `fly.toml`: ganti `app = "orbita-server"` dengan nama unik dan pilih
+   `primary_region` (mis. `sin`).
+3. Buat volume di region yang sama:
+   ```powershell
+   fly volumes create orbita_data --region sin --size 1
+   ```
+4. Set secret tanpa menaruh nilai di argumen perintah:
+   ```powershell
+   $sec = Read-Host "VIKEY_API_KEY" -AsSecureString
+   $env:VIKEY_API_KEY = [System.Net.NetworkCredential]::new("", $sec).Password
+   $mod = Read-Host "VIKEY_MODEL"
+   $admSec = Read-Host "ORBITA_ADMIN_TOKEN" -AsSecureString
+   $env:ORBITA_ADMIN_TOKEN = [System.Net.NetworkCredential]::new("", $admSec).Password
+   @"
+   VIKEY_API_KEY=$env:VIKEY_API_KEY
+   VIKEY_MODEL=$mod
+   ORBITA_ADMIN_TOKEN=$env:ORBITA_ADMIN_TOKEN
+   "@ | fly secrets import
+   Remove-Item Env:VIKEY_API_KEY, Env:ORBITA_ADMIN_TOKEN
+   ```
+5. Deploy dan cek:
+   ```powershell
+   fly deploy
+   fly status
+   Invoke-RestMethod "https://<app>.fly.dev/api/health"
+   ```
+6. Konfigurasi ini sengaja satu machine (`min_machines_running = 1`,
+   `max_machines_running = 1`, `auto_stop_machines = "off"`); jangan jalankan
+   `fly scale count 2` karena volume SQLite hanya ada di satu region.
+
+### 4. VPS (Docker Compose + Caddy/Nginx)
+
+1. Install Docker + compose plugin + git di VPS (contoh Ubuntu):
+   ```bash
+   sudo apt-get update
+   sudo apt-get install -y docker.io docker-compose-v2 git
+   sudo systemctl enable --now docker
+   ```
+2. Clone repo dan buat `.env` root berisi secret (mode 600, tidak di-commit):
+   ```bash
+   git clone -b feat/orbit-agent-hosting https://github.com/<akun>/<nama-repo>.git orbita
+   cd orbita
+   cat > .env <<'EOF'
+   VIKEY_API_KEY=isi-di-sini
+   VIKEY_MODEL=isi-di-sini
+   ORBITA_ADMIN_TOKEN=isi-di-sini
+   EOF
+   chmod 600 .env
+   docker compose up -d --build
+   ```
+3. Pasang reverse proxy HTTPS di depan `127.0.0.1:8787`:
+   - Caddy (`/etc/caddy/Caddyfile`):
+     ```
+     orbita.sekolah.example {
+         reverse_proxy 127.0.0.1:8787
+     }
+     ```
+     lalu `sudo systemctl reload caddy`.
+   - Nginx:
+     ```
+     server {
+         listen 443 ssl http2;
+         server_name orbita.sekolah.example;
+         ssl_certificate /etc/letsencrypt/live/orbita.sekolah.example/fullchain.pem;
+         ssl_certificate_key /etc/letsencrypt/live/orbita.sekolah.example/privkey.pem;
+         location / {
+             proxy_pass http://127.0.0.1:8787;
+         }
+     }
+     ```
+     lalu `sudo nginx -t && sudo systemctl reload nginx`.
+4. Firewall hanya buka 22/80/443; jangan buka port 8787 ke publik.
+5. Cek `curl https://orbita.sekolah.example/api/health`.
+
+## Setelah deploy di platform mana pun
+
+- Ganti alamat server di klien: ubah `DEFAULT_SERVER_URL` di `src/api.rs` ke domain
+  hosting (atau arahkan pengguna mengubahnya di layar login), lalu build ulang klien.
+- Login uji dengan akun demo (`siti/111111`), buka Beranda, pastikan Kotak Orbit
+  menampilkan komposer perintah dan Rencana Aksi berjalan (bila secret AI terisi).
+- Cek endpoint tanpa sesi: `GET /api/health` -> `{"ok":true,"app":"orbita-server"}`.
+- Untuk fitur AI: pastikan `VIKEY_API_KEY` dan `VIKEY_MODEL` terisi; bila kosong
+  endpoint AI membalas 503, fitur deterministik tetap jalan.
+- Rotasi key kapan pun lewat secrets platform lalu redeploy/restart.
+
 ## Reverse proxy & HTTPS
 
 - Terminasi TLS di reverse proxy; container mendengar HTTP polos hanya di jaringan

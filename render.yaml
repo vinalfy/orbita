@@ -1,0 +1,29 @@
+# Blueprint Render untuk server Orbita (Docker + SQLite di disk persisten).
+# Rahasia tidak ditulis di sini: env dengan `sync: false` diisi dari dashboard Render
+# saat membuat Blueprint. Disk persisten memerlukan instance berbayar (plan starter).
+services:
+  - type: web
+    name: orbita-server
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /api/health
+    plan: starter
+    autoDeploy: true
+    envVars:
+      - key: ORBITA_DB
+        value: /data/orbita.db
+      - key: VIKEY_BASE_URL
+        value: https://api.vikey.ai/v1
+      - key: ORBITA_DEMO_OFFSET_SECS
+        value: "0"
+      - key: VIKEY_API_KEY
+        sync: false
+      - key: VIKEY_MODEL
+        sync: false
+      - key: ORBITA_ADMIN_TOKEN
+        sync: false
+    disk:
+      name: orbita-data
+      mountPath: /data
+      sizeGB: 1

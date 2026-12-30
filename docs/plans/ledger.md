@@ -215,3 +215,12 @@ Branch: `feat/orbit-agent-hosting` (dibuat dari `master`; WIP `b8235a3`).
 - `cargo check --manifest-path server\Cargo.toml` exit 0; `cargo test --manifest-path server\Cargo.toml` lulus (5 test `main.rs`, 4 unit lib, 11 access, 7 ai_agent, 10 orbit_agent_ai = 37); `cargo check` root exit 0.
 - Audit key ulang bersih (tanpa mencetak isi key); tidak ada proses latar tersisa.
 - Belum dikerjakan: tool `buat_permintaan_koreksi` (sengaja nonaktif 400, ditunda), domain hosting masih placeholder `https://orbita.example.com`, `docker build` belum diuji karena Docker tidak tersedia.
+
+### Konfigurasi hosting per platform (lanjutan C) - DONE
+- Vercel tidak dipakai: SQLite butuh disk persisten, sesi/rate limit in-memory, dan entrypoint Axum TCP listener tidak cocok dengan serverless Vercel; keputusan disampaikan ke user, user memilih Render/Railway/Fly/VPS.
+- `render.yaml` (Blueprint): runtime docker, `dockerfilePath: ./Dockerfile`, healthcheck `/api/health`, disk `orbita-data` 1 GB di `/data`, `plan: starter` (disk butuh instance berbayar), env non-rahasia (`ORBITA_DB`, `VIKEY_BASE_URL`, `ORBITA_DEMO_OFFSET_SECS`) dan secret via `sync: false` (`VIKEY_API_KEY`, `VIKEY_MODEL`, `ORBITA_ADMIN_TOKEN`).
+- `railway.json`: builder DOCKERFILE, `numReplicas: 1`, healthcheck `/api/health` timeout 60 dtk, restart ON_FAILURE maks 5; volume dan variables ditambah di dashboard (langkah ditulis di docs).
+- `fly.toml`: placeholder `app = "orbita-server"` (ganti nama unik), region `sin`, `internal_port = 8787`, `force_https = true`, `auto_stop_machines = "off"`, min/max machine 1, healthcheck `/api/health`, mount volume `orbita_data` ke `/data`, `ORBITA_DB=/data/orbita.db`, `PORT=8787`, VM 512 MB shared 1 CPU; secret lewat `fly secrets import` (tanpa nilai di argv).
+- `docs/deployment.md`: tambah bagian "Deploy per platform" (push GitHub, Render, Railway, Fly, VPS dengan Caddy/Nginx, verifikasi setelah deploy). Rahasia tidak ditulis di file konfigurasi mana pun.
+- `.gitignore`: tambah `.idea/` dan `*.iml` untuk artefak Android Studio yang muncul saat proyek dibuka.
+- Catatan lingkungan: tidak ada `gh`, remote GitHub, Docker, flyctl, atau Railway CLI di mesin ini; push ke GitHub dan login platform dilakukan user memakai langkah di docs. Validasi sintaks konfigurasi dilakukan lokal (YAML/TOML/JSON).

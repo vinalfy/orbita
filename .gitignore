@@ -12,3 +12,5 @@
 server/*.db
 server/*.db-*
 docs/prompts/
+.idea/
+*.iml
